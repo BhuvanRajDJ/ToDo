@@ -19,6 +19,17 @@
   const WS_BASE_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
   const MODELS_API_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 
+  const DEFAULT_LIVE_MODEL = "models/gemini-3.8-live";
+  const CANDIDATE_LIVE_MODELS = [
+    "models/gemini-3.8-live",
+    "models/gemini-2.5-flash-native-audio-preview-12-2025",
+    "models/gemini-2.0-flash-exp"
+  ];
+  const RETIRED_LIVE_MODELS = [
+    "models/gemini-2.0-flash-live-001",
+    "models/gemini-live-2.5-flash-preview"
+  ];
+
   let socket = null;
   let audioContext = null;
   let mediaStream = null;
@@ -86,14 +97,22 @@
 
   async function loadCachedLiveModel() {
     try {
+      let cached = "";
       if (window.AuroraStorage?.getExtensionLocal) {
-        return (await window.AuroraStorage.getExtensionLocal(STORAGE_KEY_LIVE_MODEL, "")) || "";
-      }
-      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        cached = (await window.AuroraStorage.getExtensionLocal(STORAGE_KEY_LIVE_MODEL, "")) || "";
+      } else if (typeof chrome !== "undefined" && chrome.storage?.local) {
         const res = await chrome.storage.local.get(STORAGE_KEY_LIVE_MODEL);
-        return res[STORAGE_KEY_LIVE_MODEL] || "";
+        cached = res[STORAGE_KEY_LIVE_MODEL] || "";
+      } else {
+        cached = localStorage.getItem(STORAGE_KEY_LIVE_MODEL) || "";
       }
-      return localStorage.getItem(STORAGE_KEY_LIVE_MODEL) || "";
+
+      // Automatically invalidate deprecated or retired preview models
+      if (cached && RETIRED_LIVE_MODELS.includes(cached)) {
+        await saveCachedLiveModel("");
+        return "";
+      }
+      return cached;
     } catch (_) {
       return "";
     }
@@ -128,39 +147,74 @@
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error?.message || `API key validation failed (HTTP ${res.status}).`);
+        const errMsg = errBody.error?.message || "";
+        if (res.status === 400 || res.status === 403) {
+          if (/API key not valid|API_KEY_INVALID/i.test(errMsg)) {
+            throw new Error("Invalid Gemini API key. Please check your key in Settings.");
+          }
+        }
+        console.warn(`Aurora Live: Models catalog request returned HTTP ${res.status}. Using default model.`);
+        return DEFAULT_LIVE_MODEL;
       }
       const payload = await res.json();
       const models = Array.isArray(payload.models) ? payload.models : [];
+
+      const rankModel = (name) => {
+        const lower = String(name || "").toLowerCase();
+        if (lower.includes("3.8-live-extended-thinking")) return 1;
+        if (lower.includes("3.8-live")) return 0;
+        if (lower.includes("native-audio") && lower.includes("2.5")) return 2;
+        if (lower.includes("native-audio")) return 3;
+        if (lower.includes("live") && lower.includes("2.5")) return 4;
+        if (lower.includes("live") && lower.includes("2.0")) return 5;
+        if (lower.includes("flash")) return 6;
+        return 7;
+      };
+
+      // 1. Check for models explicitly advertising bidiGenerateContent in their methods
       const bidiModels = models.filter(
         (m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("bidiGenerateContent")
       );
 
-      if (bidiModels.length === 0) {
-        throw new Error("No Gemini Live (bidiGenerateContent) model is enabled for this API key.");
+      if (bidiModels.length > 0) {
+        bidiModels.sort((a, b) => rankModel(a.name) - rankModel(b.name));
+        const chosen = bidiModels[0].name.startsWith("models/")
+          ? bidiModels[0].name
+          : `models/${bidiModels[0].name}`;
+        await saveCachedLiveModel(chosen);
+        return chosen;
       }
 
-      const rankModel = (name) => {
-        const lower = String(name || "").toLowerCase();
-        if (lower.includes("native-audio") && lower.includes("2.5")) return 0;
-        if (lower.includes("native-audio")) return 1;
-        if (lower.includes("live") && lower.includes("2.5")) return 2;
-        if (lower.includes("live") && lower.includes("2.0")) return 3;
-        if (lower.includes("flash")) return 4;
-        return 5;
-      };
+      // 2. Check for live/audio model identifiers present in the catalog
+      const liveNamed = models.filter((m) => {
+        const n = String(m.name || "").toLowerCase();
+        return (n.includes("3.8-live") || n.includes("native-audio") || n.includes("live")) &&
+               !n.includes("2.0-flash-live-001") && !n.includes("live-2.5-flash-preview");
+      });
 
-      bidiModels.sort((a, b) => rankModel(a.name) - rankModel(b.name));
-      const chosen = bidiModels[0].name.startsWith("models/")
-        ? bidiModels[0].name
-        : `models/${bidiModels[0].name}`;
-      await saveCachedLiveModel(chosen);
-      return chosen;
+      if (liveNamed.length > 0) {
+        liveNamed.sort((a, b) => rankModel(a.name) - rankModel(b.name));
+        const chosen = liveNamed[0].name.startsWith("models/")
+          ? liveNamed[0].name
+          : `models/${liveNamed[0].name}`;
+        await saveCachedLiveModel(chosen);
+        return chosen;
+      }
+
+      // 3. Fallback: Google AI Studio models.list catalog does not enumerate WebSocket endpoints
+      // for standard consumer/developer keys. Use production GA Gemini 3.8 Live directly.
+      await saveCachedLiveModel(DEFAULT_LIVE_MODEL);
+      return DEFAULT_LIVE_MODEL;
     } catch (err) {
       if (err.name === "AbortError") {
-        throw new Error("Timed out discovering Gemini Live models. Check your internet connection.");
+        console.warn("Aurora Live: Models discovery timed out. Using default live model.");
+        return DEFAULT_LIVE_MODEL;
       }
-      throw err;
+      if (err.message && err.message.includes("Invalid Gemini API key")) {
+        throw err;
+      }
+      console.warn("Aurora Live: Error querying models catalog. Using default live model:", err);
+      return DEFAULT_LIVE_MODEL;
     } finally {
       clearTimeout(timeoutId);
     }
@@ -355,78 +409,153 @@
       return;
     }
 
-    setStatus("thinking", "Connecting to Aurora Voice...");
+    const candidateModels = [
+      liveModel,
+      ...CANDIDATE_LIVE_MODELS.filter((m) => m !== liveModel)
+    ];
 
-    try {
-      const wsUrl = `${WS_BASE_URL}?key=${encodeURIComponent(apiKey)}`;
-      socket = new WebSocket(wsUrl);
+    const attemptConnect = async (index) => {
+      if (!isConnecting && !isSessionActive) {
+        return;
+      }
 
-      socket.onopen = () => {
-        setStatus("thinking", "Configuring voice session...");
-        const setupMessage = buildSetupMessage(liveModel);
-        socket.send(JSON.stringify(setupMessage));
-      };
+      if (index >= candidateModels.length) {
+        isConnecting = false;
+        setStatus(
+          "error",
+          "Could not establish Gemini Live session with this API key. Verify that Gemini Live is enabled in Google AI Studio."
+        );
+        resetSessionButton();
+        return;
+      }
 
-      socket.onmessage = async (event) => {
+      const activeModel = candidateModels[index];
+      const modelDisplayName = activeModel.replace(/^models\//, "");
+      setStatus(
+        "thinking",
+        index === 0
+          ? "Connecting to Aurora Voice..."
+          : `Connecting with fallback model (${modelDisplayName})...`
+      );
+
+      // Cleanly teardown any prior socket attempt
+      if (socket) {
         try {
-          let data;
-          if (event.data instanceof Blob) {
-            const text = await event.data.text();
-            data = JSON.parse(text);
-          } else {
-            data = JSON.parse(event.data);
-          }
+          socket.onopen = null;
+          socket.onmessage = null;
+          socket.onerror = null;
+          socket.onclose = null;
+          socket.close();
+        } catch (_) {}
+        socket = null;
+      }
 
-          if (data.setupComplete) {
-            try {
-              await startAudioRecording();
-            } catch (micErr) {
-              handleMicrophoneError(micErr);
-              stopLiveSession(true);
+      try {
+        const wsUrl = `${WS_BASE_URL}?key=${encodeURIComponent(apiKey)}`;
+        const ws = new WebSocket(wsUrl);
+        socket = ws;
+
+        let setupHandshakeDone = false;
+
+        ws.onopen = () => {
+          if (socket !== ws) return;
+          setStatus("thinking", `Configuring voice session (${modelDisplayName})...`);
+          const setupMessage = buildSetupMessage(activeModel);
+          ws.send(JSON.stringify(setupMessage));
+        };
+
+        ws.onmessage = async (event) => {
+          if (socket !== ws) return;
+          try {
+            let data;
+            if (event.data instanceof Blob) {
+              const text = await event.data.text();
+              data = JSON.parse(text);
+            } else {
+              data = JSON.parse(event.data);
+            }
+
+            if (data.error) {
+              console.warn(`Aurora Live: Server error on model ${activeModel}:`, data.error);
+              if (!setupHandshakeDone) {
+                void attemptConnect(index + 1);
+                return;
+              }
+            }
+
+            if (data.setupComplete) {
+              setupHandshakeDone = true;
+              await saveCachedLiveModel(activeModel);
+              try {
+                await startAudioRecording();
+              } catch (micErr) {
+                handleMicrophoneError(micErr);
+                stopLiveSession(true);
+                return;
+              }
+              isConnecting = false;
+              isSessionActive = true;
+              hideMicPermissionCta();
+              setStatus("listening", "Listening... Speak to Aurora.");
+              if (toggleSessionBtn) {
+                toggleSessionBtn.disabled = false;
+                toggleSessionBtn.textContent = "End Live Session";
+                toggleSessionBtn.classList.add("danger");
+              }
               return;
             }
-            isConnecting = false;
-            isSessionActive = true;
-            hideMicPermissionCta();
-            setStatus("listening", "Listening... Speak to Aurora.");
-            if (toggleSessionBtn) {
-              toggleSessionBtn.disabled = false;
-              toggleSessionBtn.textContent = "End Live Session";
-              toggleSessionBtn.classList.add("danger");
-            }
+
+            await handleServerMessage(data);
+          } catch (err) {
+            console.error("Aurora Live: Error parsing server message:", err);
+          }
+        };
+
+        ws.onerror = () => {
+          if (socket !== ws) return;
+          if (!setupHandshakeDone && isConnecting) {
+            console.warn(`Aurora Live: WebSocket error on ${activeModel}. Trying next candidate.`);
+            void attemptConnect(index + 1);
+            return;
+          }
+          if (isSessionActive) {
+            setStatus("error", "Connection error. Check your API key and network.");
+            stopLiveSession(true);
+          }
+        };
+
+        ws.onclose = async (event) => {
+          if (socket !== ws) return;
+          if (!setupHandshakeDone && isConnecting) {
+            console.warn(
+              `Aurora Live: WebSocket closed before setup for ${activeModel} (code ${event.code}). Trying fallback...`
+            );
+            void attemptConnect(index + 1);
             return;
           }
 
-          await handleServerMessage(data);
-        } catch (err) {
-          console.error("Aurora Live: Error parsing server message:", err);
-        }
-      };
-
-      socket.onerror = () => {
-        if (isConnecting || isSessionActive) {
-          setStatus("error", "Connection error. Check your API key and network.");
-          stopLiveSession(true);
-        }
-      };
-
-      socket.onclose = async (event) => {
-        const abnormal = event.code !== 1000 && event.code !== 1005;
-        if (abnormal) {
-          // Clear cached live model in case model ID was deprecated
-          if (event.code === 1008 || /not found|unsupported|invalid/i.test(event.reason || "")) {
-            await saveCachedLiveModel("");
+          const abnormal = event.code !== 1000 && event.code !== 1005;
+          if (abnormal) {
+            if (event.code === 1008 || /not found|unsupported|invalid/i.test(event.reason || "")) {
+              await saveCachedLiveModel("");
+            }
+            setStatus("error", `Disconnected: ${event.reason || `Code ${event.code}`}`);
+            stopLiveSession(true);
+          } else if (isSessionActive || isConnecting) {
+            stopLiveSession(false);
           }
-          setStatus("error", `Disconnected: ${event.reason || `Code ${event.code}`}`);
+        };
+      } catch (err) {
+        if (!setupHandshakeDone && index + 1 < candidateModels.length) {
+          void attemptConnect(index + 1);
+        } else {
+          setStatus("error", `Could not start session: ${err.message || String(err)}`);
           stopLiveSession(true);
-        } else if (isSessionActive || isConnecting) {
-          stopLiveSession(false);
         }
-      };
-    } catch (err) {
-      setStatus("error", `Could not start session: ${err.message || String(err)}`);
-      stopLiveSession(true);
-    }
+      }
+    };
+
+    void attemptConnect(0);
   }
 
   function handleMicrophoneError(err) {
@@ -1002,10 +1131,12 @@
       socket.send(
         JSON.stringify({
           realtimeInput: {
-            audio: {
-              mimeType: "audio/pcm;rate=16000",
-              data: base64Chunk
-            }
+            mediaChunks: [
+              {
+                mimeType: "audio/pcm;rate=16000",
+                data: base64Chunk
+              }
+            ]
           }
         })
       );
