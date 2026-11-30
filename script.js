@@ -5396,33 +5396,37 @@ document.addEventListener("DOMContentLoaded", async function () {
 
         if (cardsBox) {
           cardsBox.innerHTML = habits.map((habit) => {
+            const color = escapeHTML(habit.color || "indigo");
             const dayPills = weekdays.map((w) => {
               const done = Boolean(habit.history && habit.history[w.iso] === true);
               return `
                 <button type="button"
-                  class="habit_day_dot ${done ? "completed" : ""} ${w.isToday ? "today" : ""}"
+                  class="habit_dot_btn ${done ? "completed" : ""} ${w.isToday ? "is_today" : ""} ${w.isFuture ? "future_pill" : ""}"
                   data-action="habit-toggle" data-id="${escapeHTML(habit.id)}" data-date="${w.iso}"
                   ${w.isFuture ? "disabled" : ""}
                   aria-label="${escapeHTML(habit.title)} ${w.dayName} ${w.dateNum}"
                   aria-pressed="${done}">
-                  <span>${w.dayName[0]}</span>
+                  <span class="habit_dot_day">${w.dayName[0]}</span>
+                  <span class="habit_dot_state">${done ? "✓" : (w.isFuture ? "–" : w.dateNum)}</span>
                 </button>
               `;
             }).join("");
 
             return `
-              <div class="habit_mobile_card border-${escapeHTML(habit.color || "indigo")}">
-                <div class="habit_mobile_header">
-                  <div>
-                    <h4>${escapeHTML(habit.title)}</h4>
-                    <span class="habit_mobile_meta">${habit.streak || 0}d streak · Best ${habit.maxStreak || 0}d · ${escapeHTML(habit.category || "Routine")}</span>
+              <div class="habit_compact_card border-${color}">
+                <div class="habit_compact_head">
+                  <div class="habit_compact_title">
+                    <div class="habit_compact_info">
+                      <h4>${escapeHTML(habit.title)}</h4>
+                      <span class="habit_compact_meta">${habit.streak || 0}d streak · Best ${habit.maxStreak || 0}d · ${escapeHTML(habit.category || "Routine")}</span>
+                    </div>
                   </div>
                   <div class="habit_row_actions">
                     <button type="button" class="habit_edit_btn" data-action="habit-edit" data-id="${escapeHTML(habit.id)}">Edit</button>
-                    <button type="button" class="habit_delete_btn" data-action="habit-delete" data-id="${escapeHTML(habit.id)}" aria-label="Delete">✕</button>
+                    <button type="button" class="habit_delete_btn" data-action="habit-delete" data-id="${escapeHTML(habit.id)}" aria-label="Delete ${escapeHTML(habit.title)}">✕</button>
                   </div>
                 </div>
-                <div class="habit_mobile_days">${dayPills}</div>
+                <div class="habit_compact_dots">${dayPills}</div>
               </div>
             `;
           }).join("");
