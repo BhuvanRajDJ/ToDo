@@ -2000,6 +2000,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       this.geminiApiKey = "";
       this.cachedGeminiModels = null;
+      this.geminiModelCooldowns = new Map();
       this.pendingUnhealthyHabit = null;
       this.todayAIPlan = null;
       this.todayAITaskOrder = null;
@@ -2117,6 +2118,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       } else if (msg.type === "API_KEY_CHANGED") {
         this.geminiManaged = Boolean(await Storage.getManagedApiKey());
         this.geminiApiKey = await Storage.getApiKey();
+        this.geminiModelCooldowns?.clear();
         if (this.store.currentView === "settings") this.renderSettingsUI();
       } else if (msg.type === "TIMER_SYNC" && msg.state) {
         this.store._applyRemoteTimerState(msg.state);
@@ -6956,18 +6958,43 @@ document.addEventListener("DOMContentLoaded", async function () {
         for (const model of data.models) {
           if (model.supportedGenerationMethods?.includes("generateContent") &&
               /^models\/gemini-[\w.-]+$/.test(model.name) &&
-              !/embedding|live|audio|image|tts|robotics|computer-use/i.test(model.name)) {
+              !/embedding|live|audio|image|tts|robotics|computer-use|deep-research|thinking/i.test(model.name)) {
             names.add(model.name.slice("models/".length));
           }
         }
         pageToken = data.nextPageToken;
       } while (pageToken);
 
-      const rank = (name) => (/flash/i.test(name) ? 0 : 4) + (/preview|experimental|latest|lite/i.test(name) ? 2 : 0);
+      const rank = (name) => {
+        const isFlash = /flash/i.test(name);
+        const isLite = /(?:^|-)lite(?:$|-)/i.test(name);
+        const isPreviewOrLatest = /preview|latest/i.test(name);
+        const isExp = /(?:^|-)exp(?:$|-)|experimental/i.test(name);
+        const isLegacy = /^gemini-1\./i.test(name);
+        return (isFlash ? (isLite ? 1 : 0) : 4) +
+          (isPreviewOrLatest ? 2 : 0) +
+          (isExp ? 6 : 0) +
+          (isLegacy ? 8 : 0);
+      };
       const models = [...names].sort((a, b) => rank(a) - rank(b) || b.localeCompare(a, undefined, { numeric: true }));
       if (!models.length) throw new Error("This Gemini key has no available text model.");
       this.cachedGeminiModels = { key: apiKey, models, expires: Date.now() + 15 * 60 * 1000 };
       return models;
+    }
+
+    /** Compute per-model cooldown duration (ms) from a Gemini 429 error payload. */
+    getGeminiRateLimitCooldownMs(data) {
+      const msg = String(data?.error?.message || "");
+      if (/\blimit:\s*0\b/i.test(msg)) return 15 * 60 * 1000;
+      const details = Array.isArray(data?.error?.details) ? data.error.details : [];
+      for (const detail of details) {
+        const match = typeof detail?.retryDelay === "string" && detail.retryDelay.match(/^(\d+(?:\.\d+)?)s$/i);
+        if (match) {
+          const ms = Math.ceil(parseFloat(match[1]) * 1000);
+          return Math.min(Math.max(ms, 15 * 1000), 5 * 60 * 1000);
+        }
+      }
+      return 60 * 1000;
     }
 
     async callGeminiWithFallback(bodyPayload) {
@@ -6976,13 +7003,24 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
       const apiKey = this.geminiApiKey;
       if (!apiKey) throw new Error("Add a Gemini API key in Settings under Optional Gemini AI.");
-      const models = (await this.getCandidateGeminiModels(apiKey)).slice(0, 4);
+      const allModels = await this.getCandidateGeminiModels(apiKey);
+      const now = Date.now();
+      const cooldowns = (this.geminiModelCooldowns ||= new Map());
+      for (const [key, expiresAt] of cooldowns) {
+        if (expiresAt <= now) cooldowns.delete(key);
+      }
+      const availableModels = allModels.filter((name) => (cooldowns.get(`${apiKey}:${name}`) || 0) <= now);
+      const models = (availableModels.length ? availableModels : allModels).slice(0, 8);
       let busyModel;
       let missingModel = false;
+      let rateLimited = false;
       for (const model of models) {
         const path = "models/" + encodeURIComponent(model) + ":generateContent";
         const { status, data } = await this.fetchGemini(path, apiKey, bodyPayload);
-        if (status === 200 && data) return { data, model };
+        if (status === 200 && data) {
+          cooldowns.delete(`${apiKey}:${model}`);
+          return { data, model };
+        }
         if (status === 401 || status === 403 || (status === 400 && data?.error?.details?.some((detail) => detail.reason === "API_KEY_INVALID"))) {
           throw new Error("Gemini rejected the connection. Check Optional Gemini AI in Settings.");
         }
@@ -6991,16 +7029,41 @@ document.addEventListener("DOMContentLoaded", async function () {
           if (this.cachedGeminiModels?.key === apiKey) {
             this.cachedGeminiModels.models = this.cachedGeminiModels.models.filter((name) => name !== model);
           }
+          continue;
         }
-        if (status === 503) busyModel ||= model;
-        if (status === 429) throw new Error("Gemini reached its usage limit. Try again later.");
+        if (status === 503) {
+          busyModel ||= model;
+          continue;
+        }
+        if (status === 429) {
+          rateLimited = true;
+          cooldowns.set(`${apiKey}:${model}`, Date.now() + this.getGeminiRateLimitCooldownMs(data));
+          if (this.cachedGeminiModels?.key === apiKey) {
+            this.cachedGeminiModels.models = [
+              ...this.cachedGeminiModels.models.filter((name) => name !== model),
+              model
+            ];
+          }
+          continue;
+        }
       }
       if (busyModel) {
         await new Promise((resolve) => setTimeout(resolve, 1000 + Math.random() * 200));
         const path = "models/" + encodeURIComponent(busyModel) + ":generateContent";
         const { status, data } = await this.fetchGemini(path, apiKey, bodyPayload);
-        if (status === 200 && data) return { data, model: busyModel };
-        throw new Error("Gemini is busy. Try again shortly.");
+        if (status === 200 && data) {
+          cooldowns.delete(`${apiKey}:${busyModel}`);
+          return { data, model: busyModel };
+        }
+        if (status === 429) {
+          rateLimited = true;
+          cooldowns.set(`${apiKey}:${busyModel}`, Date.now() + this.getGeminiRateLimitCooldownMs(data));
+        } else {
+          throw new Error("Gemini is busy. Try again shortly.");
+        }
+      }
+      if (rateLimited) {
+        throw new Error("Gemini reached its usage limit. Try again later.");
       }
       if (missingModel) {
         if (this.cachedGeminiModels?.key === apiKey) this.cachedGeminiModels = null;
@@ -7433,7 +7496,17 @@ document.addEventListener("DOMContentLoaded", async function () {
         contents: [{ parts: [{ text: `Break down task "${task.title}" (${task.description || "no notes"}) into 3-5 small actionable subtasks. Return ONLY JSON: {"firstMicroStep":"...","subtasks":["step 1","step 2","step 3"]}` }] }],
         generationConfig: { temperature: 0.2, responseMimeType: "application/json" }
       });
-      const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || "{}");
+      const parts = data.candidates?.[0]?.content?.parts || [];
+      const rawText = (parts.find((p) => !p.thought && typeof p.text === "string")?.text || parts[0]?.text || "")
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/, "");
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText || "{}");
+      } catch (_) {
+        throw new Error("Gemini returned an unreadable task breakdown. Try again.");
+      }
       const firstMicroStep = typeof parsed.firstMicroStep === "string" ? parsed.firstMicroStep.trim() : "";
       const subtasks = Array.isArray(parsed.subtasks)
         ? parsed.subtasks.filter((step) => typeof step === "string" && step.trim()).map((step) => step.trim())
@@ -7444,7 +7517,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     async openAIBreakdownDrawer(task, card) {
       const slot = card.querySelector(".task_ai_drawer_slot");
-      if (!slot) return;
+      if (!slot || slot.dataset.loading === "1") return;
       if (slot.innerHTML.trim() !== "") {
         slot.innerHTML = "";
         return;
@@ -7462,7 +7535,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           </div>
         </div>
       `;
-      slot.addEventListener("click", (e) => {
+      const confirmDeck = slot.querySelector(".task_ai_breakdown_deck");
+      confirmDeck?.addEventListener("click", (e) => {
         const btn = e.target.closest("button[data-bd]");
         if (!btn) return;
         e.stopPropagation();
@@ -7471,10 +7545,12 @@ document.addEventListener("DOMContentLoaded", async function () {
         } else {
           slot.innerHTML = "";
         }
-      }, { once: true });
+      });
     }
 
     async runAIBreakdownRequest(task, card, slot) {
+      if (!slot || slot.dataset.loading === "1") return;
+      slot.dataset.loading = "1";
       slot.innerHTML = `<div class="task_ai_breakdown_deck"><p>Generating action steps...</p></div>`;
       try {
         const { firstMicroStep, subtasks: subs } = await this.generateTaskBreakdown(task);
@@ -7488,7 +7564,8 @@ document.addEventListener("DOMContentLoaded", async function () {
             </div>
           </div>
         `;
-        slot.addEventListener("click", (e) => {
+        const deck = slot.querySelector(".task_ai_breakdown_deck");
+        deck?.addEventListener("click", (e) => {
           const btn = e.target.closest("button[data-bd]");
           if (!btn) return;
           e.stopPropagation();
@@ -7497,7 +7574,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             this.showToast(`Added ${subs.length} subtasks`, "success");
           }
           slot.innerHTML = "";
-        }, { once: true });
+        });
       } catch (err) {
         slot.innerHTML = `<div class="task_ai_breakdown_deck" role="status">
           <p>${escapeHTML(err.message || "Could not generate breakdown.")}</p>
@@ -7508,6 +7585,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           slot.replaceChildren();
           void this.runAIBreakdownRequest(task, card, slot);
         }, { once: true });
+      } finally {
+        delete slot.dataset.loading;
       }
     }
 
