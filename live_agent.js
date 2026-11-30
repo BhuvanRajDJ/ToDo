@@ -22,8 +22,8 @@
   const DEFAULT_LIVE_MODEL = "models/gemini-3.8-live";
   const CANDIDATE_LIVE_MODELS = [
     "models/gemini-3.8-live",
-    "models/gemini-2.5-flash-native-audio-preview-12-2025",
-    "models/gemini-2.0-flash-exp"
+    "models/gemini-3.1-flash-live-preview",
+    "models/gemini-2.5-flash-native-audio-preview-12-2025"
   ];
   const RETIRED_LIVE_MODELS = [
     "models/gemini-2.0-flash-live-001",
@@ -31,6 +31,8 @@
   ];
 
   let socket = null;
+  let setupTimeout = null;
+  let sessionGeneration = 0;
   let audioContext = null;
   let mediaStream = null;
   let audioInputSource = null;
@@ -49,10 +51,12 @@
   let closeBtn = null;
   let headerLiveBtn = null;
   let toggleSessionBtn = null;
-  let apiKeyInput = null;
   let statusText = null;
-  let statusDot = null;
-  let liveOrb = null;
+  let statusLabel = null;
+  let liveStage = null;
+  let actionNotice = null;
+  let actionLabel = null;
+  let actionText = null;
   let transcriptBox = null;
   let micPermissionCta = null;
   let openTabForMicBtn = null;
@@ -74,25 +78,7 @@
     } catch (err) {
       console.warn("Aurora Live: Failed to load API key:", err);
     }
-    if (apiKeyInput && document.activeElement !== apiKeyInput) {
-      apiKeyInput.value = key || "";
-    }
     return key || "";
-  }
-
-  async function saveApiKey(key) {
-    try {
-      if (window.AuroraStorage?.setApiKey) {
-        await window.AuroraStorage.setApiKey(key);
-        return;
-      }
-      if (typeof chrome !== "undefined" && chrome.storage?.local) {
-        await chrome.storage.local.set({ [STORAGE_KEY_API_KEY]: key });
-      }
-      localStorage.setItem(STORAGE_KEY_API_KEY, key);
-    } catch (err) {
-      console.warn("Aurora Live: Failed to save API key:", err);
-    }
   }
 
   async function loadCachedLiveModel() {
@@ -150,7 +136,7 @@
         const errMsg = errBody.error?.message || "";
         if (res.status === 400 || res.status === 403) {
           if (/API key not valid|API_KEY_INVALID/i.test(errMsg)) {
-            throw new Error("Invalid Gemini API key. Please check your key in Settings.");
+            throw new Error("Invalid Gemini API key.");
           }
         }
         console.warn(`Aurora Live: Models catalog request returned HTTP ${res.status}. Using default model.`);
@@ -248,7 +234,6 @@
   function openLiveDialog() {
     if (!liveDialog) return;
     hideMicPermissionCta();
-    void loadApiKey();
 
     if (typeof liveDialog.showModal === "function") {
       if (!liveDialog.open) {
@@ -274,21 +259,25 @@
     }
   }
 
+  const statusLabels = {
+    idle: "Ready", connecting: "Connecting", listening: "Listening",
+    thinking: "Thinking", searching: "Searching", focusing: "Focusing",
+    acting: "Working", speaking: "Speaking", error: "Needs attention"
+  };
+
   function setStatus(state, message) {
-    if (statusText) {
-      statusText.textContent = message;
-    }
+    if (liveStage) liveStage.dataset.state = state;
+    const label = statusLabels[state];
+    if (statusLabel && statusLabel.textContent !== label) statusLabel.textContent = label;
+    if (statusText && statusText.textContent !== message) statusText.textContent = message;
+  }
 
-    if (liveOrb) {
-      liveOrb.classList.remove("listening", "speaking", "thinking", "error");
-      if (state && state !== "idle") {
-        liveOrb.classList.add(state);
-      }
-    }
-
-    if (statusDot) {
-      statusDot.className = `live_status_dot ${state || "idle"}`;
-    }
+  function announceAction(tone, label, message) {
+    if (!actionNotice || !liveDialog?.open) return;
+    actionNotice.dataset.tone = tone;
+    actionLabel.textContent = label;
+    actionText.textContent = message;
+    actionNotice.hidden = false;
   }
 
   // -------------------------------------------------------------------------
@@ -369,21 +358,12 @@
       return;
     }
 
-    const apiKey = apiKeyInput?.value?.trim() || (await loadApiKey());
-    if (!apiKey) {
-      setStatus("error", "Enter your Gemini API key below (or in Settings) to start.");
-      if (apiKeyInput) apiKeyInput.focus();
-      return;
-    }
-
     isConnecting = true;
+    const generation = ++sessionGeneration;
     hideMicPermissionCta();
-    await saveApiKey(apiKey);
-
-    if (toggleSessionBtn) {
-      toggleSessionBtn.disabled = true;
-      toggleSessionBtn.textContent = "Connecting...";
-    }
+    if (actionNotice) actionNotice.hidden = true;
+    setStatus("connecting", "Opening your voice session.");
+    if (toggleSessionBtn) toggleSessionBtn.textContent = "Cancel connection";
 
     // Initialize AudioContext inside user activation gesture
     try {
@@ -398,14 +378,24 @@
       console.warn("Aurora Live: AudioContext init warning:", audioErr);
     }
 
+    if (generation !== sessionGeneration) return;
+    const apiKey = await loadApiKey();
+    if (generation !== sessionGeneration) return;
+    if (!apiKey) {
+      setStatus("error", "Add a Gemini API key in AI settings to start a conversation.");
+      stopLiveSession(true);
+      return;
+    }
+    if (window.indigoApp) window.indigoApp.geminiApiKey = apiKey;
+
     let liveModel;
     try {
-      setStatus("thinking", "Discovering Gemini Live model...");
+      setStatus("connecting", "Checking voice availability.");
       liveModel = await resolveLiveModel(apiKey, false);
-    } catch (modelErr) {
-      isConnecting = false;
-      setStatus("error", modelErr.message || "Unable to find a live voice model for this key.");
-      resetSessionButton();
+    } catch (_) {
+      if (generation !== sessionGeneration) return;
+      setStatus("error", "Could not connect to the voice service. Try again or contact your administrator.");
+      stopLiveSession(true);
       return;
     }
 
@@ -415,27 +405,25 @@
     ];
 
     const attemptConnect = async (index) => {
-      if (!isConnecting && !isSessionActive) {
+      if (generation !== sessionGeneration || (!isConnecting && !isSessionActive)) {
         return;
       }
 
+      clearTimeout(setupTimeout);
       if (index >= candidateModels.length) {
         isConnecting = false;
         setStatus(
           "error",
-          "Could not establish Gemini Live session with this API key. Verify that Gemini Live is enabled in Google AI Studio."
+          "Could not start a voice session. Try again shortly or contact your administrator."
         );
-        resetSessionButton();
+        stopLiveSession(true);
         return;
       }
 
       const activeModel = candidateModels[index];
-      const modelDisplayName = activeModel.replace(/^models\//, "");
       setStatus(
-        "thinking",
-        index === 0
-          ? "Connecting to Aurora Voice..."
-          : `Connecting with fallback model (${modelDisplayName})...`
+        "connecting",
+        index === 0 ? "Opening the voice connection." : "Trying another voice connection."
       );
 
       // Cleanly teardown any prior socket attempt
@@ -454,12 +442,17 @@
         const wsUrl = `${WS_BASE_URL}?key=${encodeURIComponent(apiKey)}`;
         const ws = new WebSocket(wsUrl);
         socket = ws;
+        setupTimeout = setTimeout(() => {
+          if (socket !== ws) return;
+          console.warn(`Aurora Live: Setup timed out for ${activeModel}`);
+          void attemptConnect(index + 1);
+        }, 10000);
 
         let setupHandshakeDone = false;
 
         ws.onopen = () => {
           if (socket !== ws) return;
-          setStatus("thinking", `Configuring voice session (${modelDisplayName})...`);
+          setStatus("connecting", "Preparing your voice session.");
           const setupMessage = buildSetupMessage(activeModel);
           ws.send(JSON.stringify(setupMessage));
         };
@@ -484,11 +477,16 @@
             }
 
             if (data.setupComplete) {
+              clearTimeout(setupTimeout);
               setupHandshakeDone = true;
               await saveCachedLiveModel(activeModel);
               try {
-                await startAudioRecording();
+                if (socket !== ws) return;
+                setStatus("connecting", "Waiting for microphone permission.");
+                await startAudioRecording(ws);
+                if (socket !== ws) return;
               } catch (micErr) {
+                if (socket !== ws) return;
                 handleMicrophoneError(micErr);
                 stopLiveSession(true);
                 return;
@@ -496,16 +494,16 @@
               isConnecting = false;
               isSessionActive = true;
               hideMicPermissionCta();
-              setStatus("listening", "Listening... Speak to Aurora.");
+              setStatus("listening", "Speak whenever you’re ready.");
               if (toggleSessionBtn) {
                 toggleSessionBtn.disabled = false;
-                toggleSessionBtn.textContent = "End Live Session";
+                toggleSessionBtn.textContent = "End conversation";
                 toggleSessionBtn.classList.add("danger");
               }
               return;
             }
 
-            await handleServerMessage(data);
+            if (socket === ws) await handleServerMessage(data, ws);
           } catch (err) {
             console.error("Aurora Live: Error parsing server message:", err);
           }
@@ -519,7 +517,7 @@
             return;
           }
           if (isSessionActive) {
-            setStatus("error", "Connection error. Check your API key and network.");
+            setStatus("error", "Connection error. Check your connection and try again.");
             stopLiveSession(true);
           }
         };
@@ -539,7 +537,7 @@
             if (event.code === 1008 || /not found|unsupported|invalid/i.test(event.reason || "")) {
               await saveCachedLiveModel("");
             }
-            setStatus("error", `Disconnected: ${event.reason || `Code ${event.code}`}`);
+            setStatus("error", "The voice connection ended. Start a new conversation to reconnect.");
             stopLiveSession(true);
           } else if (isSessionActive || isConnecting) {
             stopLiveSession(false);
@@ -549,7 +547,7 @@
         if (!setupHandshakeDone && index + 1 < candidateModels.length) {
           void attemptConnect(index + 1);
         } else {
-          setStatus("error", `Could not start session: ${err.message || String(err)}`);
+          setStatus("error", "Could not open the voice connection. Try again.");
           stopLiveSession(true);
         }
       }
@@ -589,7 +587,7 @@
     }
 
     systemPromptText +=
-      " Execute the tools immediately when asked to create, complete, update, or delete tasks, log habits, start or pause the focus timer, or log reflections. After executing a tool, confirm in one brief spoken sentence.";
+      " Execute the tools immediately when asked to create, complete, update, or delete tasks, log habits, start or pause the focus timer, or log reflections. For task creation, confirm only after saving and share the first step and suggested subtasks returned by the tool. If analysis failed after saving, say it failed and that the user can ask to retry on the existing task. Never promise to finish it later. For other actions, briefly report the result.";
 
     return {
       setup: {
@@ -614,13 +612,13 @@
             functionDeclarations: [
               {
                 name: "manage_task",
-                description: "Manage tasks in the focus pipeline: create, complete, update, delete, list, or add subtasks.",
+                description: "Manage tasks in the focus pipeline: create and analyze, analyze an existing task, complete, update, delete, list, or add subtasks.",
                 parameters: {
                   type: "OBJECT",
                   properties: {
                     action: {
                       type: "STRING",
-                      enum: ["create", "complete", "delete", "update", "add_subtask", "list"],
+                      enum: ["create", "analyze", "complete", "delete", "update", "add_subtask", "list"],
                       description: "Action to execute"
                     },
                     title: { type: "STRING", description: "Title of the task or search query" },
@@ -722,7 +720,7 @@
   // -------------------------------------------------------------------------
   // Server Content & Tool Execution (zero duplicate render() calls)
   // -------------------------------------------------------------------------
-  async function handleServerMessage(data) {
+  async function handleServerMessage(data, ws) {
     if (data.serverContent) {
       if (data.serverContent.interimInputTranscription?.text) {
         updateInterimUserTranscript(data.serverContent.interimInputTranscription.text);
@@ -732,6 +730,7 @@
         finalizeTranscriptTurn();
         appendTranscript("user", data.serverContent.inputTranscription.text, false);
         finalizeTranscriptTurn();
+        if (!ws.pendingToolCalls && !activeAudioSources.length) setStatus("thinking", "Preparing a response.");
       }
       if (data.serverContent.outputTranscription?.text) {
         appendTranscript("model", data.serverContent.outputTranscription.text, true);
@@ -743,6 +742,7 @@
           appendTranscript("model", part.text, true);
         }
         if (part.inlineData && part.inlineData.mimeType?.startsWith("audio/")) {
+          ws.turnComplete = false;
           playAudioChunk(part.inlineData.data);
         }
       }
@@ -751,19 +751,25 @@
         clearInterimUserTranscript();
         finalizeTranscriptTurn();
         stopAudioPlayback();
-        setStatus("listening", "Listening... Speak anytime.");
+        setStatus("listening", "Speak whenever you’re ready.");
       }
 
       if (data.serverContent.turnComplete) {
+        ws.turnComplete = true;
         clearInterimUserTranscript();
         finalizeTranscriptTurn();
-        setStatus("listening", "Listening... Speak anytime.");
+        if (!activeAudioSources.length && !ws.pendingToolCalls) setStatus("listening", "Speak whenever you’re ready.");
       }
     }
 
     if (data.toolCall) {
       finalizeTranscriptTurn();
-      await handleToolCalls(data.toolCall);
+      ws.pendingToolCalls = (ws.pendingToolCalls || 0) + 1;
+      try {
+        await handleToolCalls(data.toolCall, ws);
+      } finally {
+        ws.pendingToolCalls -= 1;
+      }
     }
   }
 
@@ -812,14 +818,24 @@
     return habits.find((h) => (h.title || "").toLowerCase().includes(q) || q.includes((h.title || "").toLowerCase())) || null;
   }
 
-  async function handleToolCalls(toolCall) {
+  async function handleToolCalls(toolCall, ws) {
     const calls = toolCall.functionCalls || [];
     const responses = [];
     const store = window.indigoApp?.store;
+    async function analyzeVoiceTask(task) {
+      if (socket === ws) setStatus("thinking", "Breaking down the task into next steps.");
+      const analysis = await window.indigoApp.generateTaskBreakdown(task);
+      if (socket === ws) appendTranscript("system", [analysis.firstMicroStep, ...analysis.subtasks].join("\n"));
+      return analysis;
+    }
 
-    for (const call of calls) {
-      setStatus("thinking", `Executing: ${call.name}...`);
-      let result = { success: true };
+    async function executeTool(call) {
+      const action = call.args?.action;
+      if (call.name === "control_focus_timer") setStatus("focusing", "Updating the focus timer.");
+      else if (action === "list" || action === "get_streaks" || call.name.startsWith("get_")) {
+        setStatus("searching", "Looking up your workspace information.");
+      } else setStatus("acting", "Updating your workspace.");
+      let result = { success: false, error: "Aurora could not perform that action." };
 
       if (!store) {
         result = { success: false, error: "TaskStore is not ready." };
@@ -828,13 +844,14 @@
         const tasks = (store.tasks || []).filter((t) => t.id !== "general_focus");
 
         if (action === "create") {
-          const title = (call.args?.title || "New Voice Task").trim();
+          const title = typeof call.args?.title === "string" ? call.args.title.trim() : "";
+          if (!title) throw new Error("Enter a task title.");
           const priority = call.args?.priority || "Medium";
           const category = call.args?.category || "Inbox";
           const estimatedDuration = parseInt(call.args?.estimatedDuration, 10) || 25;
           const dueDate = call.args?.dueDate || getTodayDateString();
 
-          const newTask = store.addTask({
+          const newTask = await store.addTask({
             title,
             priority,
             category,
@@ -842,15 +859,31 @@
             dueDate,
             description: "Captured via Aurora Live Voice"
           });
+          if (!newTask) throw new Error("Could not save the task.");
           appendTranscript("system", `Created task: "${title}" (${priority} in ${category}).`);
-          result = { success: true, taskId: newTask?.id, message: `Created task "${title}".` };
+          if (socket === ws) announceAction("success", "Task added", title);
+          result = { success: true, taskId: newTask.id, message: `Created task "${title}".` };
+          try {
+            result.analysis = await analyzeVoiceTask(newTask);
+          } catch (err) {
+            result.analysisError = err.message;
+            if (socket === ws) {
+              announceAction("warning", "Task saved", "The breakdown failed. Ask Aurora to retry the breakdown.");
+              appendTranscript("system", "Task saved. Ask Aurora to analyze it again to retry the breakdown.");
+            }
+          }
+        } else if (action === "analyze") {
+          const task = findTaskByQuery(tasks, call.args?.title, call.args?.taskId);
+          if (!task) throw new Error("Task to analyze was not found.");
+          result = { success: true, taskId: task.id, analysis: await analyzeVoiceTask(task), message: "Task breakdown ready." };
         } else if (action === "complete") {
           const task = findTaskByQuery(tasks, call.args?.title, call.args?.taskId);
           if (task) {
-            store.toggleTaskComplete(task.id);
-            const state = task.completed ? "completed" : "active";
+            const completed = task.completed ? task : store.toggleTaskComplete(task.id);
+            if (!completed) throw new Error("Could not complete the task.");
+            const state = completed.completed ? "completed" : "active";
             appendTranscript("system", `Marked "${task.title}" as ${state}.`);
-            result = { success: true, taskId: task.id, completed: task.completed, message: `Task "${task.title}" is now ${state}.` };
+            result = { success: true, taskId: task.id, completed: completed.completed, message: `Task "${task.title}" is now ${state}.` };
           } else {
             result = { success: false, error: `Task matching "${call.args?.title || call.args?.taskId}" was not found.` };
           }
@@ -871,7 +904,7 @@
             if (call.args?.priority) updates.priority = call.args.priority;
             if (call.args?.category) updates.category = call.args.category;
             if (call.args?.estimatedDuration) updates.estimatedDuration = parseInt(call.args.estimatedDuration, 10);
-            store.updateTask(task.id, updates);
+            if (!await store.saveTaskChanges(task.id, updates)) throw new Error("Could not save the task changes.");
             appendTranscript("system", `Updated task "${task.title}".`);
             result = { success: true, taskId: task.id, message: `Updated task "${task.title}".` };
           } else {
@@ -910,12 +943,13 @@
           const title = (call.args?.title || "New Habit").trim();
           const category = call.args?.category?.trim() || "Routine";
           const habit = store.addHabit(title, category, "indigo");
+          if (!habit) throw new Error("Could not create the habit.");
           appendTranscript("system", `Created habit: "${title}" (${category}).`);
           result = { success: true, habitId: habit?.id, message: `Created habit "${title}".` };
         } else if (action === "complete") {
           const habit = findHabitByQuery(habits, call.args?.title, call.args?.habitId);
           if (habit) {
-            store.toggleHabitCompletion(habit.id, today);
+            if (!habit.history?.[today]) store.toggleHabitCompletion(habit.id, today);
             const doneToday = Boolean(habit.history?.[today]);
             const streak = habit.streak || 0;
             appendTranscript("system", `Habit "${habit.title}" updated. Streak: ${streak}d.`);
@@ -957,25 +991,20 @@
             if (task) matchedTaskId = task.id;
           }
 
-          if (call.args?.mode && ["pomodoro", "shortBreak", "longBreak", "stopwatch"].includes(call.args.mode)) {
-            if (timer.isRunning) store.pauseTimer();
-            store.changeTimerType(call.args.mode);
+          const validModes = ["pomodoro", "shortBreak", "longBreak", "stopwatch"];
+          const mode = call.args?.mode;
+          if (mode && !validModes.includes(mode)) throw new Error("Invalid timer mode.");
+          const minutes = Number(call.args?.durationMinutes);
+          const durationSec = Number.isFinite(minutes) && minutes > 0
+            ? Math.min(180, Math.max(1, Math.round(minutes))) * 60
+            : undefined;
+          if (!await store.startTimer(matchedTaskId, { mode, durationSec })) {
+            throw new Error("Could not start the focus timer.");
           }
-
-          if (call.args?.durationMinutes) {
-            const mins = Math.max(1, Math.min(180, parseInt(call.args.durationMinutes, 10)));
-            if (typeof store.setCustomTimerDuration === "function") {
-              store.setCustomTimerDuration(mins * 60);
-            } else {
-              timer.duration = mins * 60;
-              timer.totalDuration = timer.duration;
-            }
-          }
-
-          store.startTimer(matchedTaskId);
-          const minsLeft = Math.ceil((timer.duration || 0) / 60);
-          appendTranscript("system", `Focus timer started (${minsLeft}m, ${timer.type}).`);
-          result = { success: true, isRunning: true, durationMinutes: minsLeft, mode: timer.type, message: `Focus timer started for ${minsLeft} minutes.` };
+          const started = store.timer;
+          const minsLeft = Math.ceil(started.duration / 60);
+          appendTranscript("system", "Focus timer started (" + started.type + ").");
+          result = { success: true, isRunning: true, durationMinutes: minsLeft, mode: started.type, message: "Focus timer started." };
         } else if (action === "pause") {
           store.pauseTimer();
           appendTranscript("system", "Focus timer paused.");
@@ -1069,15 +1098,33 @@
         appendTranscript("system", "Saved reflection to today's Journal.");
         result = { success: true, date: today, message: "Reflection logged into today's journal." };
       }
-
-      responses.push({
-        response: { output: result },
-        id: call.id
-      });
+      return result;
     }
 
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(
+    for (const call of calls) {
+      if (socket !== ws) return;
+      let result;
+      try {
+        result = await executeTool(call);
+      } catch (err) {
+        result = { success: false, error: err.message };
+      }
+      if (socket === ws) {
+        if (result.success === false) {
+          announceAction("warning", "Action incomplete", result.error || "Try asking again.");
+          appendTranscript("system", result.error || "Could not complete the action.");
+        } else if (result.analysis && (call.args?.action === "create" || call.name === "create_task")) {
+          announceAction("success", "Task added", "Your suggested next steps are in the conversation.");
+        } else if (result.message && !result.analysisError) {
+          announceAction("success", "Action complete", result.message);
+        }
+      }
+      responses.push({ id: call.id, name: call.name, response: { output: result } });
+    }
+
+    if (socket === ws && ws.readyState === WebSocket.OPEN) {
+      setStatus("thinking", "Preparing a response.");
+      ws.send(
         JSON.stringify({
           toolResponse: {
             functionResponses: responses
@@ -1090,7 +1137,7 @@
   // -------------------------------------------------------------------------
   // Audio Capture (PCM 16kHz Mono) & Playback (PCM 24kHz)
   // -------------------------------------------------------------------------
-  async function startAudioRecording() {
+  async function startAudioRecording(ws) {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error("Microphone capture is not supported in this browser context.");
     }
@@ -1103,7 +1150,7 @@
     }
     nextPlayTime = audioContext.currentTime;
 
-    mediaStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
         sampleRate: 16000,
@@ -1112,13 +1159,18 @@
       }
     });
 
-    audioInputSource = audioContext.createMediaStreamSource(mediaStream);
+    if (socket !== ws) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    mediaStream = stream;
+    audioInputSource = audioContext.createMediaStreamSource(stream);
 
     const bufferSize = 4096;
     const processor = audioContext.createScriptProcessor(bufferSize, 1, 1);
 
     processor.onaudioprocess = (e) => {
-      if (!isSessionActive || !socket || socket.readyState !== WebSocket.OPEN) return;
+      if (!isSessionActive || socket !== ws || ws.readyState !== WebSocket.OPEN || ws.pendingToolCalls) return;
 
       const inputData = e.inputBuffer.getChannelData(0);
       const pcm16 = new Int16Array(inputData.length);
@@ -1131,12 +1183,10 @@
       socket.send(
         JSON.stringify({
           realtimeInput: {
-            mediaChunks: [
-              {
-                mimeType: "audio/pcm;rate=16000",
-                data: base64Chunk
-              }
-            ]
+            audio: {
+              mimeType: "audio/pcm;rate=" + e.inputBuffer.sampleRate,
+              data: base64Chunk
+            }
           }
         })
       );
@@ -1165,7 +1215,7 @@
       if (audioContext.state === "suspended") {
         void audioContext.resume();
       }
-      setStatus("speaking", "Aurora speaking...");
+      setStatus("speaking", "Aurora is responding.");
 
       const binaryStr = window.atob(base64Data);
       const len = binaryStr.length;
@@ -1189,8 +1239,8 @@
       sourceNode.onended = () => {
         const idx = activeAudioSources.indexOf(sourceNode);
         if (idx !== -1) activeAudioSources.splice(idx, 1);
-        if (activeAudioSources.length === 0 && isSessionActive) {
-          setStatus("listening", "Listening... Speak to Aurora.");
+        if (activeAudioSources.length === 0 && isSessionActive && socket?.turnComplete && !socket.pendingToolCalls) {
+          setStatus("listening", "Speak whenever you’re ready.");
         }
       };
       activeAudioSources.push(sourceNode);
@@ -1219,12 +1269,14 @@
   function resetSessionButton() {
     if (toggleSessionBtn) {
       toggleSessionBtn.disabled = false;
-      toggleSessionBtn.textContent = "Start Live Session";
+      toggleSessionBtn.textContent = "Start conversation";
       toggleSessionBtn.classList.remove("danger");
     }
   }
 
   function stopLiveSession(preserveErrorStatus = false) {
+    sessionGeneration += 1;
+    clearTimeout(setupTimeout);
     isSessionActive = false;
     isConnecting = false;
     finalizeTranscriptTurn();
@@ -1279,23 +1331,25 @@
     }
 
     if (!preserveErrorStatus) {
-      setStatus("idle", "Ready to connect with Aurora");
+      setStatus("idle", "Start a session to talk to Aurora.");
     }
     resetSessionButton();
   }
 
   // -------------------------------------------------------------------------
-  // Initialization & Cross-Context API Key Sync
+  // Initialization
   // -------------------------------------------------------------------------
   function init() {
     liveDialog = document.getElementById("gemini_live_dialog");
     closeBtn = document.getElementById("close_live_dialog");
     headerLiveBtn = document.getElementById("header_gemini_live_btn");
     toggleSessionBtn = document.getElementById("toggle_live_session_btn");
-    apiKeyInput = document.getElementById("gemini_api_key_input");
     statusText = document.getElementById("live_status_text");
-    statusDot = document.getElementById("live_status_dot");
-    liveOrb = document.getElementById("live_orb");
+    statusLabel = document.getElementById("live_status_label");
+    liveStage = liveDialog?.querySelector(".live_stage");
+    actionNotice = document.getElementById("live_action_notice");
+    actionLabel = document.getElementById("live_action_label");
+    actionText = document.getElementById("live_action_text");
     transcriptBox = document.getElementById("live_transcript_box");
     micPermissionCta = document.getElementById("live_mic_permission_cta");
     openTabForMicBtn = document.getElementById("live_open_tab_for_mic_btn");
@@ -1307,6 +1361,13 @@
     if (closeBtn) {
       closeBtn.addEventListener("click", closeLiveDialog);
     }
+    document.getElementById("live_ai_settings_btn")?.addEventListener("click", () => {
+      const app = window.indigoApp;
+      if (!app) return;
+      closeLiveDialog();
+      app.focusAIConnection = true;
+      app.store.setView("settings");
+    });
 
     if (openTabForMicBtn) {
       openTabForMicBtn.addEventListener("click", () => {
@@ -1352,21 +1413,11 @@
       });
     }
 
-    if (window.AuroraStorage?.onSync) {
-      window.AuroraStorage.onSync((msg) => {
-        if (msg && msg.type === "API_KEY_CHANGED") {
-          void loadApiKey();
-        }
-      });
-    }
-
     window.addEventListener("pagehide", () => {
       if (isSessionActive || isConnecting) {
         stopLiveSession(false);
       }
     });
-
-    void loadApiKey();
   }
 
   if (document.readyState === "loading") {

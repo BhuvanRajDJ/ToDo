@@ -168,47 +168,14 @@
           <div class="skel_block skel_card"></div>
         </div>
 
-        <!-- NON-BLOCKING WELCOME / PRIVACY INLINE CARD (FIRST BOOT) -->
-        <article id="welcome_nudge_banner" class="welcome_inline_card" hidden>
-          <div class="welcome_inline_head">
-            <div>
-              <span class="kicker">Private &amp; Offline-First</span>
-              <h2>Welcome to Aurora</h2>
-            </div>
-            <button type="button" id="welcome_dismiss_btn" class="icon_btn icon_btn_sm" aria-label="Dismiss welcome card">✕</button>
-          </div>
-          <p class="welcome_inline_copy">Pick a starter blueprint to begin immediately, or customize your profile:</p>
-          <div class="welcome_blueprint_grid">
-            <button type="button" class="blueprint_btn" data-blueprint="lead">
-              <strong>👔 Executive / Lead</strong>
-              <span>Review team PRs &amp; daily standup</span>
-            </button>
-            <button type="button" class="blueprint_btn" data-blueprint="engineer">
-              <strong>💻 Software Engineer</strong>
-              <span>Deep focus coding block &amp; tab capture</span>
-            </button>
-            <button type="button" class="blueprint_btn" data-blueprint="creator">
-              <strong>✍️ Creator / Writer</strong>
-              <span>25m daily flow &amp; weekly planning</span>
-            </button>
-          </div>
-          <div class="welcome_inline_actions">
-            <button type="button" id="welcome_start_quiz_btn" class="btn btn_xs btn_ghost">Or Tune Productivity DNA</button>
-          </div>
-        </article>
-
         <!-- PINNED ZERO-FRICTION QUICK-ADD FORM -->
         <form id="quick_add_form" class="quick_add_bar" novalidate>
           <div class="qa_input_row">
             <label for="quick_add_input" class="visually-hidden">Add a task</label>
-            <input type="text" id="quick_add_input" class="qa_text_input" placeholder="Capture a task… (Press Enter)" autocomplete="off">
-            <button type="button" id="qa_capture_tab_btn" class="qa_tab_btn" aria-label="Attach active browser tab" title="Capture active tab URL">
-              <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-              <span class="qa_tab_label">Tab</span>
-            </button>
+            <input type="text" id="quick_add_input" class="qa_text_input" placeholder="Add a task for today…" autocomplete="off">
             <button type="submit" id="qa_btn_commit" class="qa_commit_btn" aria-label="Add task">
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              <span class="qa_commit_label">Add</span>
+              <span class="qa_commit_label">Add task</span>
             </button>
           </div>
 
@@ -218,24 +185,31 @@
             <button type="button" id="qa_clear_tab_btn" class="icon_btn icon_btn_xs" aria-label="Remove attached tab">✕</button>
           </div>
 
-          <div class="qa_chips_row">
-            <button type="button" class="qa_chip" id="qa_chip_date" title="Cycle due date">
-              <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-              <span id="qa_date_text">Today</span>
-            </button>
-            <button type="button" class="qa_chip" id="qa_chip_priority" title="Cycle priority">
-              <span class="p_dot med" aria-hidden="true"></span>
-              <span id="qa_priority_text">Steady</span>
-            </button>
-            <button type="button" class="qa_chip" id="qa_chip_category" title="Cycle category">
-              <span id="qa_category_text">Inbox</span>
-            </button>
-            <button type="button" class="qa_chip qa_chip_subtle" id="qa_btn_advanced" title="Open detailed task editor">
+          <div class="today_capture_tools">
+            <button type="button" class="btn btn_ghost" id="qa_btn_advanced" title="Open detailed task editor">
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
               <span>Details</span>
             </button>
+            <button type="button" id="qa_capture_tab_btn" class="btn btn_ghost" aria-label="Attach active browser tab" title="Capture active tab URL">
+              <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <span>Attach tab</span>
+            </button>
           </div>
         </form>
+
+        <!-- NON-BLOCKING WELCOME / PRIVACY INLINE CARD (FIRST BOOT) -->
+        <article id="welcome_nudge_banner" class="welcome_inline_card" hidden>
+          <div class="welcome_inline_head">
+            <div>
+              <span class="kicker">Private &amp; Offline-First</span>
+              <h2>Welcome to Aurora</h2>
+            </div>
+            <button type="button" id="welcome_dismiss_btn" class="icon_btn icon_btn_sm" aria-label="Dismiss welcome card">✕</button>
+          </div>
+          <div class="welcome_inline_actions">
+            <button type="button" id="welcome_start_quiz_btn" class="btn btn_xs btn_ghost">Or Tune Productivity DNA</button>
+          </div>
+        </article>
 
         <!-- COMPACT FILTER PILLS & SEARCH POPOVER TRIGGER -->
         <div class="today_toolbar">
@@ -323,23 +297,12 @@
             <!-- FOCUS TODAY AI STRATEGY SLOT -->
             <div id="today_ai_banner_container"></div>
 
-            <!-- INLINE DAILY HABIT STRIP (RELOCATED ABOVE TASKS) -->
-            <section id="today_habit_strip_section" class="surface_card habit_strip_card" aria-label="Daily Rituals">
-              <div class="section_row_head">
-                <div class="section_row_title">
-                  <h2>Daily Rituals</h2>
-                  <span id="today_habit_strip_count" class="count_chip tabular_num">0/0</span>
-                </div>
-                <button type="button" id="today_habit_view_all_btn" class="link_btn">Manage</button>
-              </div>
-              <div id="today_habit_strip_list" class="habit_strip_list"></div>
-            </section>
-
             <!-- VIRTUALIZED TASK LIST VIEWPORT -->
             <div id="task_list_viewport" class="virtual_list_viewport">
               <div id="task_list_container" class="virtual_list_host"></div>
               <div id="task_list_empty_state" class="empty_state" hidden></div>
             </div>
+            <div class="load_more_wrap"><button type="button" id="today_completed_load_more_btn" class="btn btn_secondary" hidden>Load older completed tasks</button></div>
 
           </div>
 
@@ -382,7 +345,18 @@
                 <span class="momentum_score_label">Daily Momentum</span>
                 <strong id="dash_momentum_score" class="momentum_score_val tabular_num">0 pts</strong>
               </div>
-              <p id="dash_wisdom_prompt_quote" class="wisdom_quote">"Simplify. Focus on the single next action."</p>
+            </section>
+
+            <!-- DAILY RITUALS -->
+            <section id="today_habit_strip_section" class="surface_card habit_strip_card" aria-label="Daily Rituals">
+              <div class="section_row_head">
+                <div class="section_row_title">
+                  <h2>Daily Rituals</h2>
+                  <span id="today_habit_strip_count" class="count_chip tabular_num">0/0</span>
+                </div>
+                <button type="button" id="today_habit_view_all_btn" class="link_btn">Manage</button>
+              </div>
+              <div id="today_habit_strip_list" class="habit_strip_list"></div>
             </section>
 
             <!-- CONTEXTUAL EVENING CLOSURE RITUAL (SHOWN EVENING OR >= 80% DONE) -->
@@ -417,9 +391,13 @@
            ================================================================= -->
       <section id="plan_panel" class="app_panel" data-panel="plan" hidden>
 
-        <div id="plan_mode_tabs" class="segmented_bar" role="tablist" aria-label="Plan view mode">
-          <button type="button" class="seg_tab active" role="tab" aria-selected="true" data-plan-mode="pipeline">Pipeline</button>
-          <button type="button" class="seg_tab" role="tab" aria-selected="false" data-plan-mode="routine">Circadian Blocks</button>
+        <div class="plan_workspace_bar">
+          <div id="plan_mode_tabs" class="segmented_bar" role="tablist" aria-label="Plan view mode">
+            <button type="button" class="seg_tab active" role="tab" aria-selected="true" data-plan-mode="pipeline">Pipeline</button>
+            <button type="button" class="seg_tab" role="tab" aria-selected="false" data-plan-mode="routine">Circadian Blocks</button>
+          </div>
+
+          <button type="button" id="plan_add_task_btn" class="btn btn_primary">+ Add task</button>
         </div>
 
         <!-- SUB-VIEW 2A: TASK PIPELINE -->
@@ -472,9 +450,19 @@
               <h2>Circadian Blocks</h2>
               <p class="section_sub">Match deep work and rest to your daily energy curve.</p>
             </div>
-            <button type="button" id="routine_quick_add_btn" class="btn btn_sm btn_primary">+ Add Block</button>
+            <div class="routine_plan_actions">
+              <button type="button" id="routine_quick_add_btn" class="btn btn_sm btn_secondary">Add block</button>
+              <button type="button" id="routine_ai_plan_btn" class="btn btn_sm btn_primary">Plan with AI</button>
+            </div>
           </div>
 
+          <div class="routine_date_controls">
+            <button type="button" class="btn btn_secondary" id="routine_previous_week" aria-label="Previous week">‹</button>
+            <button type="button" class="btn btn_secondary" id="routine_today_btn">Today</button>
+            <button type="button" class="btn btn_secondary" id="routine_next_week" aria-label="Next week">›</button>
+            <label for="routine_date_input" class="visually-hidden">Schedule date</label>
+            <input type="date" id="routine_date_input" class="field_input">
+          </div>
           <div id="routine_day_tabs_bar" class="day_tabs_bar" role="group" aria-label="Weekday selector">
             <button type="button" class="day_tab routine_day_tab" data-day="Mon">Mon</button>
             <button type="button" class="day_tab routine_day_tab" data-day="Tue">Tue</button>
@@ -486,12 +474,17 @@
           </div>
 
           <div class="routine_layout_bar">
-            <div id="routine_layout_pills" class="segmented_bar segmented_sm">
+            <div id="routine_layout_pills" class="segmented_bar segmented_sm" role="group" aria-label="Schedule layout">
               <button type="button" class="seg_tab pill_btn active" data-layout="timeline">Agenda</button>
               <button type="button" class="seg_tab pill_btn" data-layout="grid">Hourly Grid</button>
             </div>
           </div>
 
+          <p id="routine_selected_date" class="section_sub"></p>
+          <section id="routine_ai_preview" class="surface_card routine_ai_preview" aria-label="AI day plan" hidden>
+            <p id="routine_ai_status" role="status"></p>
+            <div id="routine_ai_result"></div>
+          </section>
           <div id="routine_timetable_scroller" class="routine_scroller"></div>
         </div>
 
@@ -510,43 +503,12 @@
         <!-- SUB-VIEW 3A: DAILY & WEEKLY TRACKER -->
         <div id="habits_tracker_view" class="habits_subview">
 
-          <!-- Momentum Summary -->
-          <div class="surface_card habit_motivation_card">
-            <div class="habit_stats_grid">
-              <div class="habit_stat_tile">
-                <span class="stat_kicker">Today</span>
-                <div class="stat_val_row">
-                  <strong id="habit_today_score" class="stat_num tabular_num">0 / 0</strong>
-                  <span id="habit_today_pct" class="stat_chip tabular_num">0%</span>
-                </div>
-                <div class="progress_track" aria-hidden="true">
-                  <div id="habit_today_progress_bar" class="progress_fill"></div>
-                </div>
-              </div>
-              <div class="habit_stat_tile">
-                <span class="stat_kicker">7-Day Rate</span>
-                <div class="stat_val_row">
-                  <strong id="habit_weekly_rate" class="stat_num tabular_num">0%</strong>
-                  <span class="stat_chip chip_success">Weekly</span>
-                </div>
-              </div>
-              <div class="habit_stat_tile">
-                <span class="stat_kicker">Top Streak</span>
-                <div class="stat_val_row">
-                  <strong id="habit_top_streak" class="stat_num tabular_num">0d</strong>
-                  <span class="stat_chip chip_warm">Active</span>
-                </div>
-              </div>
-            </div>
-            <p id="habit_motivation_quote" class="habit_quote">"Small daily disciplines compound. Check one habit to keep momentum alive."</p>
-          </div>
-
-          <!-- Quick-Add Habit & Presets -->
+          <!-- Habit capture -->
           <div class="surface_card habit_add_card">
             <form id="habit_quick_add_form" class="habit_quick_form">
               <div class="habit_quick_input_wrap">
                 <label for="habit_quick_input" class="visually-hidden">New habit title</label>
-                <input type="text" id="habit_quick_input" class="field_input" placeholder="Add a micro-habit (e.g. Read 10 pages)…" autocomplete="off" required>
+                <input type="text" id="habit_quick_input" class="field_input" placeholder="Add a habit…" autocomplete="off" required>
               </div>
               <div class="habit_quick_actions">
                 <label for="habit_quick_cat" class="visually-hidden">Habit category</label>
@@ -562,13 +524,6 @@
               </div>
             </form>
 
-            <div class="presets_strip" aria-label="Habit suggestions">
-              <button type="button" class="preset_chip habit_preset_chip" data-title="Drink 2.5L Water" data-cat="Health" data-color="emerald">Hydrate 2.5L</button>
-              <button type="button" class="preset_chip habit_preset_chip" data-title="20m Daily Walk" data-cat="Fitness" data-color="rose">20m Walk</button>
-              <button type="button" class="preset_chip habit_preset_chip" data-title="Read 10 Pages" data-cat="Mind" data-color="indigo">Read 10 Pages</button>
-              <button type="button" class="preset_chip habit_preset_chip" data-title="10m Breathing" data-cat="Mind" data-color="indigo">10m Breathing</button>
-              <button type="button" class="preset_chip habit_preset_chip" data-title="No Phone First 30m" data-cat="Focus" data-color="amber">Screen-Free AM</button>
-            </div>
           </div>
 
           <!-- AI Health Advisory Banner -->
@@ -632,6 +587,39 @@
             </div>
           </div>
 
+          <!-- Momentum Summary -->
+          <div class="surface_card habit_motivation_card">
+            <div class="habit_stats_grid">
+              <div class="habit_stat_tile">
+                <span class="stat_kicker">Today</span>
+                <div class="stat_val_row">
+                  <strong id="habit_today_score" class="stat_num tabular_num">0 / 0</strong>
+                  <span id="habit_today_pct" class="stat_chip tabular_num">0%</span>
+                </div>
+                <div class="progress_track" aria-hidden="true">
+                  <div id="habit_today_progress_bar" class="progress_fill"></div>
+                </div>
+              </div>
+              <div class="habit_stat_tile">
+                <span class="stat_kicker">7-Day Rate</span>
+                <div class="stat_val_row">
+                  <strong id="habit_weekly_rate" class="stat_num tabular_num">0%</strong>
+                  <span class="stat_chip chip_success">Weekly</span>
+                </div>
+              </div>
+              <div class="habit_stat_tile">
+                <span class="stat_kicker">Top Streak</span>
+                <div class="stat_val_row">
+                  <strong id="habit_top_streak" class="stat_num tabular_num">0d</strong>
+                  <span class="stat_chip chip_warm">Active</span>
+                </div>
+              </div>
+            </div>
+            <p id="habit_motivation_quote" class="habit_quote"></p>
+          </div>
+
+
+
           <!-- Heatmap & AI Habit Coach Split Deck -->
           <div class="consistency_deck_grid">
             <div class="surface_card consistency_heatmap_card">
@@ -672,12 +660,7 @@
                 <button type="button" id="btn_ai_analyze_habits" class="btn btn_sm btn_primary">Analyze</button>
               </div>
               <div id="habit_ai_coach_results" class="ai_coach_results_box">
-                <p class="section_sub">Run an analysis or tap a prompt to spot friction points.</p>
-                <div class="ai_prompt_chips">
-                  <button type="button" class="preset_chip ai_prompt_chip" data-prompt="How should I stack my current habits for an effortless morning routine?">Morning stack</button>
-                  <button type="button" class="preset_chip ai_prompt_chip" data-prompt="Why do I struggle with consistency on weekends and how do I fix it?">Weekend dips</button>
-                  <button type="button" class="preset_chip ai_prompt_chip" data-prompt="Suggest 2 micro-habits that take under 2 minutes but produce huge results.">2-min habits</button>
-                </div>
+                <p class="section_sub">Analyze your recorded habits.</p>
               </div>
             </div>
           </div>
@@ -764,7 +747,7 @@
             <button type="button" id="timer_custom_duration_btn" class="timer_display_btn" aria-label="Set custom timer duration" title="Click to set custom minutes">
               <span id="timer_countdown_text" class="timer_mega_display tabular_num">25:00</span>
             </button>
-            <span id="timer_sub_msg" class="timer_state_label">Ready</span>
+            <span id="timer_sub_msg" class="timer_state_label" role="status">Ready</span>
             <div id="timer_mini_cycle" class="timer_mini_cycle" aria-hidden="true">
               <span class="mini_dot active" data-s="1"></span>
               <span class="mini_dot" data-s="2"></span>
@@ -779,10 +762,10 @@
         <div id="timer_adjuster" class="timer_controls_wrap">
           <div class="timer_primary_row">
             <button type="button" id="btn_timer_dec" class="timer_dur_btn" aria-label="Decrease 5 minutes">-5m</button>
-            <button type="button" id="timer_play_btn" class="timer_play_pause_btn" aria-label="Start focus timer" title="Start (Space)">
+            <button type="button" id="timer_play_btn" class="timer_play_pause_btn" aria-label="Start focus timer" title="Start (Space)"><span>Start</span>
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
             </button>
-            <button type="button" id="timer_pause_btn" class="timer_play_pause_btn" aria-label="Pause focus timer" title="Pause (Space)" hidden>
+            <button type="button" id="timer_pause_btn" class="timer_play_pause_btn" aria-label="Pause focus timer" title="Pause (Space)" hidden><span>Pause</span>
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><rect x="5" y="3" width="5" height="18" rx="1.5"/><rect x="14" y="3" width="5" height="18" rx="1.5"/></svg>
             </button>
             <button type="button" id="btn_timer_inc" class="timer_dur_btn" aria-label="Increase 5 minutes">+5m</button>
@@ -832,7 +815,7 @@
             <strong id="stat_completed_today" class="stat_num tabular_num">0</strong>
           </div>
           <div class="surface_card stat_card">
-            <span class="stat_kicker">Completion</span>
+            <span class="stat_kicker">All-time completion</span>
             <strong id="stat_weekly_completion_pct" class="stat_num tabular_num">0%</strong>
           </div>
           <div class="surface_card stat_card">
@@ -848,7 +831,7 @@
         <div class="charts_stack">
           <div class="surface_card chart_card">
             <h2>7-Day Completion Velocity</h2>
-            <p class="section_sub">Tasks completed each day</p>
+            <p id="insights_completion_period" class="section_sub">Tasks completed each day</p>
             <div id="chart_weekly_productivity" class="chart_box"></div>
           </div>
 
@@ -859,7 +842,7 @@
             </div>
             <div class="surface_card chart_card">
               <h3>Focus Minutes</h3>
-              <p class="section_sub">Daily logged deep work</p>
+              <p id="insights_focus_period" class="section_sub">Focus minutes per day</p>
               <div id="chart_focus_distribution" class="chart_box"></div>
             </div>
           </div>
@@ -941,7 +924,6 @@
   <div class="dialog_header">
     <div>
       <h2 id="sheet_form_title">New Task</h2>
-      <p id="sheet_subtitle" class="dialog_subtitle">Set priority, horizon, and estimated focus time.</p>
     </div>
     <div class="dialog_header_actions">
       <button type="button" id="sheet_delete_btn" class="icon_btn icon_btn_sm danger_ghost" aria-label="Delete task" title="Delete task" hidden>
@@ -958,21 +940,11 @@
     </div>
 
     <div class="form_group">
-      <label for="task_desc" class="field_label">Notes</label>
-      <textarea id="task_desc" class="field_textarea" rows="2" placeholder="Context, first step, or checklist notes…"></textarea>
-    </div>
-
-    <div class="form_group">
-      <label for="task_url" class="field_label">Reference Link (optional)</label>
-      <input type="url" id="task_url" class="field_input" placeholder="https://…" autocomplete="off">
-    </div>
-
-    <div class="form_group">
-      <span class="field_label">Horizon</span>
+      <span class="field_label">Due date</span>
       <div class="quick_date_chips" role="group" aria-label="Quick due date">
         <button type="button" class="date_chip active" data-days="0">Today</button>
         <button type="button" class="date_chip" data-days="1">Tomorrow</button>
-        <button type="button" class="date_chip" data-days="7">Next Wk</button>
+        <button type="button" class="date_chip" data-days="7">Next week</button>
         <button type="button" class="date_chip" id="chip_do_later">Backlog</button>
         <button type="button" class="date_chip" id="chip_custom_date">Custom</button>
       </div>
@@ -980,49 +952,57 @@
       <input type="date" id="task_due_date" class="field_input" hidden>
     </div>
 
-    <div class="form_group">
-      <span class="field_label">Priority</span>
-      <div id="priority_pill_group" class="priority_pill_group" role="group" aria-label="Task priority">
-        <button type="button" class="priority_pill_option" data-priority="Low"><span class="p_dot low" aria-hidden="true"></span>Gentle</button>
-        <button type="button" class="priority_pill_option active" data-priority="Medium"><span class="p_dot med" aria-hidden="true"></span>Steady</button>
-        <button type="button" class="priority_pill_option" data-priority="High"><span class="p_dot high" aria-hidden="true"></span>Keystone</button>
-      </div>
-      <label for="task_priority" class="visually-hidden">Priority value</label>
-      <select id="task_priority" hidden>
-        <option value="Low">Low</option>
-        <option value="Medium" selected>Medium</option>
-        <option value="High">High</option>
-      </select>
-    </div>
-
-    <div class="form_row_2">
-      <div class="form_group">
-        <label for="task_category" class="field_label">Tag</label>
-        <select id="task_category" class="field_select" required>
-          <option value="Inbox">Inbox</option>
-          <option value="Work">Work</option>
-          <option value="Personal">Personal</option>
-          <option value="Health">Health</option>
-          <option value="Finance">Finance</option>
-          <option value="custom">+ New Tag…</option>
-        </select>
-      </div>
-
-      <div class="form_group">
-        <label for="task_duration" class="field_label">Focus Block</label>
-        <select id="task_duration" class="field_select" required>
-          <option value="15">15 mins</option>
-          <option value="25" selected>25 mins</option>
-          <option value="40">40 mins</option>
-          <option value="60">60 mins</option>
-          <option value="90">90 mins</option>
-        </select>
-      </div>
-    </div>
-
     <details id="sheet_advanced_details" class="disclosure_box">
-      <summary>Recurrence options</summary>
-      <div class="disclosure_body">
+      <summary>Task details</summary>
+      <div class="disclosure_body task_details_fields">
+        <div class="form_group">
+          <label for="task_desc" class="field_label">Notes</label>
+          <textarea id="task_desc" class="field_textarea" rows="2" placeholder="Context, first step, or checklist notes…"></textarea>
+        </div>
+
+        <div class="form_group">
+          <label for="task_url" class="field_label">Reference Link (optional)</label>
+          <input type="url" id="task_url" class="field_input" placeholder="https://…" autocomplete="off">
+        </div>
+        <div class="form_group">
+          <span class="field_label">Priority</span>
+          <div id="priority_pill_group" class="priority_pill_group" role="group" aria-label="Task priority">
+            <button type="button" class="priority_pill_option" data-priority="Low"><span class="p_dot low" aria-hidden="true"></span>Gentle</button>
+            <button type="button" class="priority_pill_option active" data-priority="Medium"><span class="p_dot med" aria-hidden="true"></span>Steady</button>
+            <button type="button" class="priority_pill_option" data-priority="High"><span class="p_dot high" aria-hidden="true"></span>Keystone</button>
+          </div>
+          <label for="task_priority" class="visually-hidden">Priority value</label>
+          <select id="task_priority" hidden>
+            <option value="Low">Low</option>
+            <option value="Medium" selected>Medium</option>
+            <option value="High">High</option>
+          </select>
+        </div>
+
+        <div class="form_row_2">
+          <div class="form_group">
+            <label for="task_category" class="field_label">Tag</label>
+            <select id="task_category" class="field_select" required>
+              <option value="Inbox">Inbox</option>
+              <option value="Work">Work</option>
+              <option value="Personal">Personal</option>
+              <option value="Health">Health</option>
+              <option value="Finance">Finance</option>
+              <option value="custom">+ New Tag…</option>
+            </select>
+          </div>
+
+          <div class="form_group">
+            <label for="task_duration" class="field_label">Focus Block</label>
+            <select id="task_duration" class="field_select" required>
+              <option value="15">15 mins</option>
+              <option value="25" selected>25 mins</option>
+              <option value="40">40 mins</option>
+              <option value="60">60 mins</option>
+              <option value="90">90 mins</option>
+            </select>
+          </div>
+        </div>
         <div class="form_group">
           <label for="task_recurring" class="field_label">Repeat</label>
           <select id="task_recurring" class="field_select">
@@ -1035,6 +1015,7 @@
       </div>
     </details>
 
+    <p id="task_save_error" role="alert" hidden></p>
     <div class="dialog_footer">
       <button type="button" id="btn_cancel_sheet" class="btn btn_secondary">Cancel</button>
       <button type="submit" id="sheet_submit" class="btn btn_primary">Save Task</button>
@@ -1050,25 +1031,10 @@
   </div>
 
   <form id="routine_sheet_form" class="dialog_form">
-    <div class="form_row_icon">
-      <div class="form_group">
-        <label for="routine_icon" class="field_label">Icon</label>
-        <select id="routine_icon" class="field_select">
-          <option value="⚡">⚡ Focus</option>
-          <option value="🌅">🌅 Dawn</option>
-          <option value="🧠">🧠 Deep</option>
-          <option value="🏃">🏃 Move</option>
-          <option value="☕">☕ Break</option>
-          <option value="📖">📖 Learn</option>
-          <option value="🌙">🌙 Wind-down</option>
-        </select>
-      </div>
-      <div class="form_group">
-        <label for="routine_title" class="field_label">Block Name</label>
-        <input type="text" id="routine_title" class="field_input" placeholder="e.g. Deep Work Sprint" required autocomplete="off">
-      </div>
+    <div class="form_group">
+      <label for="routine_title" class="field_label">Block Name</label>
+      <input type="text" id="routine_title" class="field_input" required autocomplete="off">
     </div>
-
     <div class="form_row_2">
       <div class="form_group">
         <label for="routine_start_time" class="field_label">Start</label>
@@ -1080,6 +1046,35 @@
       </div>
     </div>
 
+    <fieldset class="form_fieldset">
+      <legend class="field_label">Weekdays</legend>
+      <div class="weekday_checks_row">
+        <label class="day_check"><input type="checkbox" name="routine_days" value="Mon"><span>Mon</span></label>
+        <label class="day_check"><input type="checkbox" name="routine_days" value="Tue"><span>Tue</span></label>
+        <label class="day_check"><input type="checkbox" name="routine_days" value="Wed"><span>Wed</span></label>
+        <label class="day_check"><input type="checkbox" name="routine_days" value="Thu"><span>Thu</span></label>
+        <label class="day_check"><input type="checkbox" name="routine_days" value="Fri"><span>Fri</span></label>
+        <label class="day_check"><input type="checkbox" name="routine_days" value="Sat"><span>Sat</span></label>
+        <label class="day_check"><input type="checkbox" name="routine_days" value="Sun"><span>Sun</span></label>
+      </div>
+    </fieldset>
+
+    <details class="disclosure_box">
+      <summary>Block details</summary>
+      <div class="disclosure_body">
+      <div class="form_group">
+        <label for="routine_icon" class="field_label">Icon</label>
+        <select id="routine_icon" class="field_select">
+          <option value="">No icon</option>
+          <option value="⚡">⚡ Focus</option>
+          <option value="🌅">🌅 Dawn</option>
+          <option value="🧠">🧠 Deep</option>
+          <option value="🏃">🏃 Move</option>
+          <option value="☕">☕ Break</option>
+          <option value="📖">📖 Learn</option>
+          <option value="🌙">🌙 Wind-down</option>
+        </select>
+      </div>
     <div class="form_row_2">
       <div class="form_group">
         <label for="routine_category" class="field_label">Category</label>
@@ -1101,19 +1096,8 @@
       </div>
     </div>
 
-    <fieldset class="form_fieldset">
-      <legend class="field_label">Weekdays</legend>
-      <div class="weekday_checks_row">
-        <label class="day_check"><input type="checkbox" name="routine_days" value="Mon" checked><span>M</span></label>
-        <label class="day_check"><input type="checkbox" name="routine_days" value="Tue" checked><span>T</span></label>
-        <label class="day_check"><input type="checkbox" name="routine_days" value="Wed" checked><span>W</span></label>
-        <label class="day_check"><input type="checkbox" name="routine_days" value="Thu" checked><span>T</span></label>
-        <label class="day_check"><input type="checkbox" name="routine_days" value="Fri" checked><span>F</span></label>
-        <label class="day_check"><input type="checkbox" name="routine_days" value="Sat"><span>S</span></label>
-        <label class="day_check"><input type="checkbox" name="routine_days" value="Sun"><span>S</span></label>
       </div>
-    </fieldset>
-
+    </details>
     <div class="dialog_footer">
       <button type="submit" id="routine_sheet_submit" class="btn btn_primary btn_block">Save Block</button>
     </div>
@@ -1130,7 +1114,7 @@
   <form id="habit_sheet_form" class="dialog_form">
     <div class="form_group">
       <label for="habit_title" class="field_label">Habit Name</label>
-      <input type="text" id="habit_title" class="field_input" placeholder="e.g. Drink 2.5L Water" required autocomplete="off">
+      <input type="text" id="habit_title" class="field_input" required autocomplete="off">
     </div>
 
     <div class="form_row_2">
@@ -1157,13 +1141,6 @@
 
     <div class="form_group">
       <span class="field_label">Quick Blueprints</span>
-      <div id="habit_templates" class="presets_strip">
-        <button type="button" class="preset_chip template_chip" data-title="Drink 2.5L Water" data-cat="Health" data-color="emerald">Hydrate</button>
-        <button type="button" class="preset_chip template_chip" data-title="10m Breathing" data-cat="Mind" data-color="indigo">Breathing</button>
-        <button type="button" class="preset_chip template_chip" data-title="Read 10 Pages" data-cat="Skill" data-color="amber">Read 10p</button>
-        <button type="button" class="preset_chip template_chip" data-title="Stretch &amp; Mobility" data-cat="Health" data-color="rose">Mobility</button>
-        <button type="button" class="preset_chip template_chip" data-title="Evening Reflection" data-cat="Mind" data-color="indigo">Reflect</button>
-      </div>
     </div>
 
     <div class="dialog_footer">
@@ -1204,39 +1181,42 @@
 <!-- 5. GEMINI LIVE VOICE COMPANION DIALOG -->
 <dialog id="gemini_live_dialog" class="aurora_dialog center_dialog live_modal" closedby="any" aria-labelledby="live_dialog_title">
   <div class="dialog_header">
-    <div class="live_title_row">
-      <span id="live_status_dot" class="live_status_dot" aria-hidden="true"></span>
-      <h2 id="live_dialog_title">Voice Companion</h2>
-    </div>
+    <h2 id="live_dialog_title">Voice Companion</h2>
     <button type="button" id="close_live_dialog" class="icon_btn icon_btn_sm" aria-label="Close voice companion">✕</button>
   </div>
 
   <div class="live_modal_body">
-    <div class="live_stage">
-      <div id="live_orb" class="live_orb" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+    <div class="live_stage" data-state="idle">
+      <div class="live_signal" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+      <div class="live_stage_copy" role="status" aria-atomic="true">
+        <strong id="live_status_label">Ready</strong>
+        <p id="live_status_text">Start a session to talk to Aurora.</p>
       </div>
-      <div id="live_status_text" class="live_status_text">Ready to connect</div>
     </div>
 
     <div id="live_mic_permission_cta" class="inline_alert" hidden>
-      <span class="inline_alert_body">Microphone permission is blocked in Side Panel.</span>
-      <button type="button" id="live_open_tab_for_mic_btn" class="btn btn_xs btn_primary">Open Tab to Grant Mic</button>
+      <span class="inline_alert_body">Allow microphone access in the full tab.</span>
+      <button type="button" id="live_open_tab_for_mic_btn" class="btn btn_xs btn_primary">Open full tab</button>
     </div>
 
-    <div id="live_transcript_box" class="live_transcript_box" aria-live="polite">
-      <p class="transcript_placeholder">Live voice transcripts appear here…</p>
+    <div id="live_action_region" role="status" aria-atomic="true">
+      <div id="live_action_notice" class="live_action_notice" hidden>
+        <strong id="live_action_label"></strong>
+        <p id="live_action_text"></p>
+      </div>
     </div>
 
-    <div id="live_api_config" class="form_group">
-      <label for="gemini_api_key_input" class="field_label">Gemini API Key</label>
-      <input type="password" id="gemini_api_key_input" class="field_input" placeholder="Paste your Gemini API key…" autocomplete="off">
-      <p class="field_hint">Stored locally in extension storage only.</p>
-    </div>
+    <section class="live_conversation" aria-labelledby="live_conversation_title">
+      <h3 id="live_conversation_title">Conversation</h3>
+      <div id="live_transcript_box" class="live_transcript_box" role="log" aria-labelledby="live_conversation_title" tabindex="0">
+        <p class="transcript_placeholder">Your conversation will appear here.</p>
+      </div>
+    </section>
   </div>
 
   <div class="dialog_footer">
-    <button type="button" id="toggle_live_session_btn" class="btn btn_primary btn_block">Start Live Session</button>
+    <button type="button" id="live_ai_settings_btn" class="btn btn_secondary">AI settings</button>
+    <button type="button" id="toggle_live_session_btn" class="btn btn_primary btn_block">Start conversation</button>
   </div>
 </dialog>
 

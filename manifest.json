@@ -11,6 +11,9 @@
     "notifications",
     "contextMenus"
   ],
+  "storage": {
+    "managed_schema": "managed_storage.json"
+  },
   "action": {},
   "side_panel": {
     "default_path": "index.html"

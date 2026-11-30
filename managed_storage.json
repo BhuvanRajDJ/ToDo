@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "aurora_gemini_api_key": {
+      "title": "Aurora Gemini credential",
+      "description": "Credential provisioned by the administrator for Aurora voice and AI features.",
+      "type": "string"
+    }
+  }
+}

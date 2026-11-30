@@ -207,6 +207,71 @@
     });
   }
 
+  async function insertTask(task, minimumId) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(["tasks", "preferences"], "readwrite");
+      const tasks = tx.objectStore("tasks");
+      const preferences = tx.objectStore("preferences");
+      let record;
+      if (task.id !== undefined) {
+        const existing = tasks.get(task.id);
+        existing.onsuccess = () => {
+          record = existing.result;
+          if (record) return;
+          record = prepareRecord("tasks", task);
+          tasks.add(record);
+        };
+      } else {
+        const request = preferences.get("next_id");
+        request.onsuccess = () => {
+          const id = Math.max(minimumId, Number(request.result?.value) || 1);
+          record = prepareRecord("tasks", { ...task, id });
+          tasks.add(record);
+          preferences.put({ key: "next_id", value: id + 1 });
+        };
+      }
+      tx.oncomplete = () => resolve(record);
+      tx.onabort = () => reject(tx.error || new Error("Task creation aborted"));
+    });
+  }
+
+  async function recordFocusCompletion(event) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("tasks", "readwrite");
+      const tasks = tx.objectStore("tasks");
+      const request = tasks.get(event.taskId || "general_focus");
+      let recorded = false;
+      function record(task) {
+        const sessions = task.focusSessions || [];
+        if (sessions.some((session) => session.completionId === event.id)) return;
+        tasks.put(prepareRecord("tasks", {
+          ...task,
+          focusSessions: [...sessions, {
+            completionId: event.id,
+            startTime: event.completedAt,
+            duration: event.minutes || 25
+          }]
+        }));
+        recorded = true;
+      }
+      request.onsuccess = () => {
+        if (request.result) return record(request.result);
+        const general = tasks.get("general_focus");
+        general.onsuccess = () => record(general.result || {
+          id: "general_focus",
+          title: "General Focus",
+          category: "Inbox",
+          completed: false,
+          createdAt: event.completedAt
+        });
+      };
+      tx.oncomplete = () => resolve(recorded);
+      tx.onabort = () => reject(tx.error || new Error("Could not log focus session"));
+    });
+  }
+
   async function putItem(storeName, item) {
     const db = await openDB();
     const record = prepareRecord(storeName, item);
@@ -229,6 +294,46 @@
       tx.oncomplete = () => resolve(true);
       tx.onerror = (e) => reject(e.target.error || tx.error);
       tx.onabort = (e) => reject(e.target.error || tx.error || new Error("Transaction aborted"));
+    });
+  }
+
+  async function commitDayPlan(date, weekday, changes) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("routines", "readwrite");
+      const routines = tx.objectStore("routines");
+      const request = routines.getAll();
+      let conflict = false;
+      request.onsuccess = () => {
+        const rows = new Map(request.result.map((record) => [record.id, record]));
+        const applies = (block) => block.date ? block.date === date : block.days?.includes(weekday) && !block.skipDates?.includes(date);
+        const changedIds = new Set(changes.map(({ before, after }) => (before || after).id));
+        const occupied = request.result.filter((record) => !changedIds.has(record.id) && applies(record));
+        for (const { before, after } of changes) {
+          const id = (before || after).id;
+          if (JSON.stringify(rows.get(id) || null) !== JSON.stringify(before || null)) {
+            conflict = true;
+            break;
+          }
+          if (!after || !applies(after)) continue;
+          if (occupied.some((entry) =>
+            (after.taskId != null && String(after.taskId) === String(entry.taskId)) ||
+            (after.startTime < entry.endTime && after.endTime > entry.startTime))) {
+            conflict = true;
+            break;
+          }
+          occupied.push(after);
+        }
+        if (conflict) tx.abort();
+        else for (const { before, after } of changes) {
+          if (after) routines.put(after);
+          else routines.delete(before.id);
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(conflict
+        ? new Error("The schedule changed or the selected blocks overlap. Review the schedule and try again.")
+        : tx.error || new Error("Could not save the day plan."));
     });
   }
 
@@ -546,7 +651,22 @@
   // -------------------------------------------------------------------------
   // Unified Gemini API Key Sync (chrome.storage.local + localStorage fallback)
   // -------------------------------------------------------------------------
+  async function getManagedApiKey() {
+    if (typeof chrome !== "undefined" && chrome.storage?.managed) {
+      try {
+        const policy = await chrome.storage.managed.get(STORAGE_KEY_API_KEY);
+        const managedKey = policy?.[STORAGE_KEY_API_KEY];
+        if (typeof managedKey === "string" && managedKey.trim()) return managedKey.trim();
+      } catch (_) {
+        // Unmanaged installs can still use an existing device credential.
+      }
+    }
+    return "";
+  }
+
   async function getApiKey() {
+    const managedKey = await getManagedApiKey();
+    if (managedKey) return managedKey;
     let key = "";
     if (hasChromeLocalStorage()) {
       try {
@@ -577,20 +697,13 @@
 
   async function setApiKey(rawKey) {
     const key = (rawKey || "").trim();
+    if (await getManagedApiKey()) throw new Error("Your organization manages this connection.");
     if (hasChromeLocalStorage()) {
-      try {
-        await chrome.storage.local.set({ [STORAGE_KEY_API_KEY]: key });
-      } catch (err) {
-        console.warn("AuroraStorage: chrome.storage.local setApiKey failed:", err);
-      }
+      await chrome.storage.local.set({ [STORAGE_KEY_API_KEY]: key });
+      try { localStorage.removeItem(STORAGE_KEY_API_KEY); } catch (_) {}
+    } else {
+      localStorage.setItem(STORAGE_KEY_API_KEY, key);
     }
-    try {
-      if (key) {
-        localStorage.setItem(STORAGE_KEY_API_KEY, key);
-      } else {
-        localStorage.removeItem(STORAGE_KEY_API_KEY);
-      }
-    } catch (_) {}
     broadcastSync("API_KEY_CHANGED", { hasKey: Boolean(key) });
     return key;
   }
@@ -656,7 +769,7 @@
     if (!chromeStorageBridgeBound && typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
       chromeStorageBridgeBound = true;
       chrome.storage.onChanged.addListener((changes, areaName) => {
-        if (areaName !== "local") return;
+        if (areaName !== "local" && areaName !== "managed") return;
         if (changes[STORAGE_KEY_API_KEY]) {
           const hasKey = Boolean(changes[STORAGE_KEY_API_KEY].newValue);
           syncListeners.forEach((cb) => {
@@ -665,6 +778,7 @@
             } catch (_) {}
           });
         }
+        if (areaName !== "local") return;
         if (changes.aurora_timer_state && changes.aurora_timer_state.newValue) {
           const state = changes.aurora_timer_state.newValue;
           syncListeners.forEach((cb) => {
@@ -803,110 +917,7 @@
       return;
     }
 
-    // 2. Fast store.count() checks (replaces duplicate full-table getAll reads)
-    const [routineCount, habitCount, existingPrefs] = await Promise.all([
-      countItems("routines"),
-      countItems("habits"),
-      getAllPreferences()
-    ]);
-
-    const seedOps = [];
-
-    if (routineCount === 0) {
-      seedOps.push(
-        putBatch("routines", [
-          {
-            id: "rout_1",
-            title: "Morning Mindfulness",
-            startTime: "06:30",
-            endTime: "07:00",
-            category: "Health",
-            color: "emerald",
-            icon: "",
-            days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-          },
-          {
-            id: "rout_2",
-            title: "Deep Focus Block",
-            startTime: "09:00",
-            endTime: "11:30",
-            category: "Work",
-            color: "indigo",
-            icon: "",
-            days: ["Mon", "Tue", "Wed", "Thu", "Fri"]
-          },
-          {
-            id: "rout_3",
-            title: "Strength Training",
-            startTime: "17:30",
-            endTime: "18:30",
-            category: "Health",
-            color: "rose",
-            icon: "",
-            days: ["Mon", "Wed", "Fri"]
-          },
-          {
-            id: "rout_4",
-            title: "Read Habit Stacking",
-            startTime: "21:30",
-            endTime: "22:15",
-            category: "Personal",
-            color: "amber",
-            icon: "",
-            days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-          }
-        ])
-      );
-    }
-
-    if (habitCount === 0) {
-      const nowISO = new Date().toISOString();
-      seedOps.push(
-        putBatch("habits", [
-          {
-            id: "hab_1",
-            title: "Wake up before 6:00 AM",
-            category: "Routine",
-            color: "amber",
-            streak: 0,
-            maxStreak: 0,
-            history: {},
-            createdAt: nowISO
-          },
-          {
-            id: "hab_2",
-            title: "Daily Meditation Routine",
-            category: "Mind",
-            color: "emerald",
-            streak: 0,
-            maxStreak: 0,
-            history: {},
-            createdAt: nowISO
-          },
-          {
-            id: "hab_3",
-            title: "Learn programming daily",
-            category: "Skill",
-            color: "indigo",
-            streak: 0,
-            maxStreak: 0,
-            history: {},
-            createdAt: nowISO
-          },
-          {
-            id: "hab_4",
-            title: "50 Push-ups Exercise",
-            category: "Health",
-            color: "rose",
-            streak: 0,
-            maxStreak: 0,
-            history: {},
-            createdAt: nowISO
-          }
-        ])
-      );
-    }
-
+    const existingPrefs = await getAllPreferences();
     const defaultPrefs = {
       next_id: 1,
       routine_prefs: { wakeUpTime: "06:00", sleepTime: "23:00" },
@@ -922,11 +933,7 @@
       }
     });
     if (missingPrefs.length > 0) {
-      seedOps.push(putBatch("preferences", missingPrefs));
-    }
-
-    if (seedOps.length > 0) {
-      await Promise.all(seedOps);
+      await putBatch("preferences", missingPrefs);
     }
   }
 
@@ -1036,8 +1043,11 @@
     countItems,
     getItem,
     getAllItems,
+    insertTask,
+    recordFocusCompletion,
     putItem,
     deleteItem,
+    commitDayPlan,
     putBatch,
     deleteBatch,
     getActiveTasks,
@@ -1046,6 +1056,7 @@
     getPreference,
     savePreference,
     getAllPreferences,
+    getManagedApiKey,
     getApiKey,
     setApiKey,
     clearApiKey,

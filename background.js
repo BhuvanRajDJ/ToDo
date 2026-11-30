@@ -195,9 +195,12 @@ async function startTimerInBackground(payload = {}) {
     : current.type;
 
   const modeChanged = mode !== current.type;
+  const requestedDuration = Math.round(payload.durationSec);
+  const hasDuration = typeof payload.durationSec === "number" && Number.isFinite(requestedDuration)
+    && (mode === "stopwatch" ? requestedDuration >= 0 : requestedDuration > 0);
   let durationSec;
-  if (typeof payload.durationSec === "number" && Number.isFinite(payload.durationSec) && payload.durationSec >= 0) {
-    durationSec = Math.round(payload.durationSec);
+  if (hasDuration) {
+    durationSec = requestedDuration;
   } else if (modeChanged) {
     durationSec = getDefaultDurationForMode(mode);
   } else if (mode !== "stopwatch" && current.duration <= 0) {
@@ -207,8 +210,9 @@ async function startTimerInBackground(payload = {}) {
   }
 
   let totalDuration;
-  if (typeof payload.durationSec === "number" && Number.isFinite(payload.durationSec) && payload.durationSec >= 0) {
-    totalDuration = Math.round(payload.durationSec);
+  if (hasDuration) {
+    totalDuration = !modeChanged && current.duration === durationSec && current.totalDuration > durationSec
+      ? current.totalDuration : durationSec;
   } else if (modeChanged || current.totalDuration < durationSec || (mode !== "stopwatch" && current.totalDuration <= 0)) {
     totalDuration = durationSec || getDefaultDurationForMode(mode);
   } else {
@@ -233,7 +237,13 @@ async function startTimerInBackground(payload = {}) {
   };
 
   const saved = await writeTimerState(nextState);
-  await scheduleTimerAlarms(saved);
+  try {
+    await scheduleTimerAlarms(saved);
+  } catch (err) {
+    await writeTimerState(current);
+    await scheduleTimerAlarms(current);
+    throw err;
+  }
   await syncBadgeForTimer(saved);
   await broadcastToPanels({ type: "TIMER_STATE_UPDATED", state: computeLiveTimerState(saved) });
   return computeLiveTimerState(saved);
@@ -348,7 +358,15 @@ async function dismissAlarmInBackground() {
   return saved;
 }
 
-async function completeTimerInBackground() {
+let timerCompletion;
+function completeTimerInBackground() {
+  if (!timerCompletion) {
+    timerCompletion = finalizeExpiredTimer().finally(() => { timerCompletion = null; });
+  }
+  return timerCompletion;
+}
+
+async function finalizeExpiredTimer() {
   const current = await readTimerState();
   if (!current.isRunning || current.type === "stopwatch") {
     return { state: current, completedEvent: null };
@@ -762,6 +780,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case "TIMER_START": {
+          if (timerCompletion) await timerCompletion;
           const state = await startTimerInBackground(message.payload || {});
           sendResponse({ success: true, state });
           break;
