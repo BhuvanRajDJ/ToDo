@@ -7698,12 +7698,13 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     showAIAdvisoryCard(habitId, title, risk, alternative, tip) {
       const card = document.getElementById("habit_ai_advisory_card");
-      if (!card) return;
-      this.pendingUnhealthyHabit = { id: habitId, alternativeTitle: alternative, category: "Health" };
+      const cleanAlternative = typeof alternative === "string" ? alternative.trim() : "";
+      if (!card || !cleanAlternative) return;
+      this.pendingUnhealthyHabit = { id: habitId, alternativeTitle: cleanAlternative, category: "Health" };
       const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
       setTxt("ai_advisory_title", `Health Check: "${title}"`);
       setTxt("ai_advisory_reason", risk || "");
-      setTxt("ai_advisory_alternative", alternative || "5-minute breathing");
+      setTxt("ai_advisory_alternative", cleanAlternative);
       setTxt("ai_advisory_tip", tip || "");
       card.hidden = false;
     }
