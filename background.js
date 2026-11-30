@@ -8,6 +8,8 @@
  * 4. Context Menu ("Add to Aurora Today") with queued captures & immediate user confirmation
  */
 
+importScripts("storage.js", "chrome_task_sync.js");
+
 const TIMER_STATE_KEY = "aurora_timer_state";
 const TIMER_COMPLETIONS_KEY = "aurora_timer_completions";
 const PENDING_CAPTURES_KEY = "aurora_pending_captures";
@@ -745,6 +747,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     try {
       switch (message.type) {
+        case "CHROME_TASK_SYNC_STATUS":
+          sendResponse(await AuroraChromeTaskSync.getStatus());
+          break;
+        case "CHROME_TASK_SYNC_CONFIGURE":
+          sendResponse(await AuroraChromeTaskSync.configure(message.enabled === true));
+          break;
+        case "CHROME_TASK_SYNC_REQUEST":
+          sendResponse(await AuroraChromeTaskSync.request());
+          break;
+
         case "OPEN_FULL_TAB": {
           const fullTabUrl = chrome.runtime.getURL("index.html");
           const tab = await chrome.tabs.create({ url: fullTabUrl });

@@ -1,5 +1,5 @@
 /**
- * Aurora Companion - Transactional IndexedDB v2 Storage & Cross-Context Sync Service
+ * Aurora Companion - Transactional IndexedDB Storage & Cross-Context Sync Service
  * Standalone MV3-safe classic script exposing window.AuroraStorage.
  *
  * Features:
@@ -16,7 +16,11 @@
   "use strict";
 
   const DB_NAME = "aurora_companion_db";
-  const DB_VERSION = 2;
+  const DB_VERSION = 3;
+  const TASK_SYNC_STORE = "taskSync";
+  const TASK_SYNC_PREF = "chrome_task_sync";
+  const TASK_SYNC_WINDOW = 7 * 24 * 60 * 60 * 1000;
+  const SYNCED_TASK_ID_PREFIX = "synced_";
   const SYNC_CHANNEL_NAME = "aurora_sync";
   const STORAGE_KEY_API_KEY = "aurora_gemini_api_key";
   const STORAGE_KEY_MODELS = "aurora_gemini_models";
@@ -26,6 +30,7 @@
   const FORBIDDEN_BACKUP_PREF_KEYS = new Set([
     STORAGE_KEY_API_KEY,
     STORAGE_KEY_MODELS,
+    TASK_SYNC_PREF,
     "aurora_timer_state",
     "aurora_timer_completions",
     "aurora_pending_captures"
@@ -37,6 +42,7 @@
   let activeDb = null;
   let syncChannel = null;
   const syncListeners = new Set();
+  const trackedTaskTransactions = new WeakSet();
 
   function hasChromeLocalStorage() {
     return typeof chrome !== "undefined" && !!(chrome.storage && chrome.storage.local);
@@ -134,6 +140,9 @@
           if (!db.objectStoreNames.contains("preferences")) {
             db.createObjectStore("preferences", { keyPath: "key" });
           }
+          if (!db.objectStoreNames.contains(TASK_SYNC_STORE)) {
+            db.createObjectStore(TASK_SYNC_STORE, { keyPath: "localId" });
+          }
 
           // Migrate existing v1 task records so numeric index flags are populated
           if (oldVersion > 0 && oldVersion < 2) {
@@ -217,10 +226,161 @@
     });
   }
 
+  function taskWriteTransaction(db) {
+    const tx = db.transaction(["tasks", "preferences", TASK_SYNC_STORE], "readwrite");
+    tx.addEventListener("complete", () => {
+      if (trackedTaskTransactions.has(tx) && typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+        chrome.runtime.sendMessage({ type: "CHROME_TASK_SYNC_REQUEST" }).catch(() => {});
+      }
+    }, { once: true });
+    return tx;
+  }
+
+  // Only these task fields travel through Chrome. Focus logs stay with this profile.
+  function syncTaskFields(task) {
+    const text = (value) => typeof value === "string" ? value : "";
+    return {
+      title: text(task.title),
+      description: text(task.description),
+      url: text(task.url),
+      category: text(task.category),
+      priority: text(task.priority),
+      dueDate: text(task.dueDate),
+      createdAt: text(task.createdAt),
+      completedDate: text(task.completedDate),
+      completed: Boolean(task.completed),
+      isLater: Boolean(task.isLater),
+      recurring: text(task.recurring),
+      estimatedDuration: Number.isFinite(task.estimatedDuration) ? task.estimatedDuration : 25,
+      subtasks: Array.isArray(task.subtasks) ? task.subtasks
+        .filter((subtask) => subtask && typeof subtask.title === "string")
+        .map((subtask) => ({
+          id: String(subtask.id ?? ""),
+          title: subtask.title,
+          completed: Boolean(subtask.completed)
+        })) : []
+    };
+  }
+
+  function saveTaskSyncChange(store, localId, task, previous) {
+    const createdAt = task ? Date.parse(task.createdAt) : previous?.createdAt;
+    if (!Number.isFinite(createdAt) || createdAt <= Date.now() - TASK_SYNC_WINDOW) return null;
+    const data = task ? syncTaskFields(task) : null;
+    if (previous && JSON.stringify(data) === JSON.stringify(previous.task)) return null;
+    const change = {
+      localId,
+      syncId: previous?.syncId || (String(localId).startsWith(SYNCED_TASK_ID_PREFIX)
+        ? String(localId).slice(SYNCED_TASK_ID_PREFIX.length) : crypto.randomUUID()),
+      createdAt,
+      updatedAt: Math.max(Date.now(), (previous?.updatedAt || 0) + 1),
+      changeId: crypto.randomUUID(),
+      task: data
+    };
+    store.put(change);
+    return change;
+  }
+
+  function trackTaskChange(tx, localId, task) {
+    if (localId === "general_focus") return;
+    const preference = tx.objectStore("preferences").get(TASK_SYNC_PREF);
+    preference.onsuccess = () => {
+      if (preference.result?.value !== true) return;
+      const store = tx.objectStore(TASK_SYNC_STORE);
+      const lookup = store.get(localId);
+      lookup.onsuccess = () => {
+        if (saveTaskSyncChange(store, localId, task, lookup.result)) trackedTaskTransactions.add(tx);
+      };
+    };
+  }
+
+  async function reconcileTaskSync(incoming, seed = false) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(["tasks", "preferences", TASK_SYNC_STORE], "readwrite");
+      const tasks = tx.objectStore("tasks");
+      const changes = tx.objectStore(TASK_SYNC_STORE);
+      const preferences = tx.objectStore("preferences");
+      const preference = preferences.get(TASK_SYNC_PREF);
+      let enabled = false;
+      let changed = false;
+      let records = [];
+      const cutoff = Date.now() - TASK_SYNC_WINDOW;
+
+      preference.onsuccess = () => {
+        enabled = seed || preference.result?.value === true;
+        if (!enabled) return;
+        if (seed) preferences.put({ key: TASK_SYNC_PREF, value: true });
+        const readChanges = changes.getAll();
+        readChanges.onsuccess = () => {
+          const byLocalId = new Map(readChanges.result.map((entry) => [entry.localId, entry]));
+          for (const entry of byLocalId.values()) {
+            if (entry.createdAt <= cutoff) {
+              changes.delete(entry.localId);
+              byLocalId.delete(entry.localId);
+            }
+          }
+
+          const applyRemote = () => {
+            const bySyncId = new Map([...byLocalId.values()].map((entry) => [entry.syncId, entry]));
+            for (const remote of incoming) {
+              const previous = bySyncId.get(remote.syncId);
+              if (previous && compareTaskSyncVersions(remote, previous) <= 0) continue;
+              const localId = previous?.localId ?? SYNCED_TASK_ID_PREFIX + remote.syncId;
+              changes.put({ ...remote, localId });
+              if (remote.task) {
+                const current = tasks.get(localId);
+                current.onsuccess = () => {
+                  tasks.put(normalizeTask({
+                    ...current.result,
+                    ...syncTaskFields(remote.task),
+                    id: localId
+                  }));
+                };
+              } else {
+                tasks.delete(localId);
+              }
+              changed = true;
+            }
+            const result = changes.getAll();
+            result.onsuccess = () => { records = result.result; };
+          };
+
+          if (seed) {
+            const readTasks = tasks.getAll();
+            readTasks.onsuccess = () => {
+              const existingIds = new Set();
+              for (const task of readTasks.result) {
+                if (task.id === "general_focus") continue;
+                existingIds.add(task.id);
+                const record = saveTaskSyncChange(changes, task.id, task, byLocalId.get(task.id));
+                if (record) byLocalId.set(task.id, record);
+              }
+              for (const entry of byLocalId.values()) {
+                if (!existingIds.has(entry.localId) && entry.task) {
+                  const record = saveTaskSyncChange(changes, entry.localId, null, entry);
+                  if (record) byLocalId.set(entry.localId, record);
+                }
+              }
+              applyRemote();
+            };
+          } else {
+            applyRemote();
+          }
+        };
+      };
+      tx.oncomplete = () => resolve({ enabled, changed, records });
+      tx.onabort = () => reject(tx.error || new Error("Could not update local sync data"));
+    });
+  }
+
+  function compareTaskSyncVersions(left, right) {
+    return left.updatedAt - right.updatedAt || left.changeId.localeCompare(right.changeId);
+  }
+
   async function insertTask(task, minimumId) {
     const db = await openDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(["tasks", "preferences"], "readwrite");
+      const tx = taskWriteTransaction(db);
       const tasks = tx.objectStore("tasks");
       const preferences = tx.objectStore("preferences");
       let record;
@@ -231,6 +391,7 @@
           if (record) return;
           record = prepareRecord("tasks", task);
           tasks.add(record);
+          trackTaskChange(tx, record.id, record);
         };
       } else {
         const request = preferences.get("next_id");
@@ -238,6 +399,7 @@
           const id = Math.max(minimumId, Number(request.result?.value) || 1);
           record = prepareRecord("tasks", { ...task, id });
           tasks.add(record);
+          trackTaskChange(tx, record.id, record);
           preferences.put({ key: "next_id", value: id + 1 });
         };
       }
@@ -254,17 +416,19 @@
     const db = await openDB();
     const completedRecord = prepareRecord("tasks", completedTask);
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(["tasks", "preferences"], "readwrite");
+      const tx = taskWriteTransaction(db);
       const tasks = tx.objectStore("tasks");
       const preferences = tx.objectStore("preferences");
       let spawnedRecord = null;
 
       tasks.put(completedRecord);
+      trackTaskChange(tx, completedRecord.id, completedRecord);
       const req = preferences.get("next_id");
       req.onsuccess = () => {
         const nextId = Math.max(Number(minimumId) || 1, Number(req.result?.value) || 1);
         spawnedRecord = prepareRecord("tasks", { ...nextTaskDraft, id: nextId });
         tasks.add(spawnedRecord);
+        trackTaskChange(tx, spawnedRecord.id, spawnedRecord);
         preferences.put({ key: "next_id", value: nextId + 1 });
       };
 
@@ -282,17 +446,19 @@
     const db = await openDB();
     const restoredRecord = prepareRecord("tasks", restoredTask);
     return new Promise((resolve, reject) => {
-      const tx = db.transaction("tasks", "readwrite");
+      const tx = taskWriteTransaction(db);
       const tasks = tx.objectStore("tasks");
       let deletedSpawned = false;
 
       tasks.put(restoredRecord);
+      trackTaskChange(tx, restoredRecord.id, restoredRecord);
       if (spawnedTaskId !== null && spawnedTaskId !== undefined && spawnedTaskId !== "") {
         const getReq = tasks.get(spawnedTaskId);
         getReq.onsuccess = () => {
           const spawned = getReq.result;
           if (spawned && !spawned.completed) {
             tasks.delete(spawnedTaskId);
+            trackTaskChange(tx, spawnedTaskId, null);
             deletedSpawned = true;
           }
         };
@@ -344,9 +510,10 @@
     const db = await openDB();
     const record = prepareRecord(storeName, item);
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(storeName, "readwrite");
+      const tx = storeName === "tasks" ? taskWriteTransaction(db) : db.transaction(storeName, "readwrite");
       const store = tx.objectStore(storeName);
       store.put(record);
+      if (storeName === "tasks") trackTaskChange(tx, record.id, record);
       tx.oncomplete = () => resolve(record);
       tx.onerror = (e) => reject(e.target.error || tx.error);
       tx.onabort = (e) => reject(e.target.error || tx.error || new Error("Transaction aborted"));
@@ -356,9 +523,10 @@
   async function deleteItem(storeName, id) {
     const db = await openDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(storeName, "readwrite");
+      const tx = storeName === "tasks" ? taskWriteTransaction(db) : db.transaction(storeName, "readwrite");
       const store = tx.objectStore(storeName);
       store.delete(id);
+      if (storeName === "tasks") trackTaskChange(tx, id, null);
       tx.oncomplete = () => resolve(true);
       tx.onerror = (e) => reject(e.target.error || tx.error);
       tx.onabort = (e) => reject(e.target.error || tx.error || new Error("Transaction aborted"));
@@ -410,10 +578,11 @@
     const db = await openDB();
     const prepared = items.map((item) => prepareRecord(storeName, item));
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(storeName, "readwrite");
+      const tx = storeName === "tasks" ? taskWriteTransaction(db) : db.transaction(storeName, "readwrite");
       const store = tx.objectStore(storeName);
       for (let i = 0; i < prepared.length; i++) {
         store.put(prepared[i]);
+        if (storeName === "tasks") trackTaskChange(tx, prepared[i].id, prepared[i]);
       }
       tx.oncomplete = () => resolve(prepared);
       tx.onerror = (e) => reject(e.target.error || tx.error);
@@ -425,10 +594,11 @@
     if (!Array.isArray(ids) || ids.length === 0) return true;
     const db = await openDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(storeName, "readwrite");
+      const tx = storeName === "tasks" ? taskWriteTransaction(db) : db.transaction(storeName, "readwrite");
       const store = tx.objectStore(storeName);
       for (let i = 0; i < ids.length; i++) {
         store.delete(ids[i]);
+        if (storeName === "tasks") trackTaskChange(tx, ids[i], null);
       }
       tx.oncomplete = () => resolve(true);
       tx.onerror = (e) => reject(e.target.error || tx.error);
@@ -1283,7 +1453,8 @@
     const { normalizedData, summary } = validation;
 
     await new Promise((resolve, reject) => {
-      const tx = db.transaction(BACKUP_STORES, "readwrite");
+      const tx = db.transaction([...BACKUP_STORES, TASK_SYNC_STORE], "readwrite");
+      tx.objectStore(TASK_SYNC_STORE).clear();
       for (let i = 0; i < BACKUP_STORES.length; i++) {
         const storeName = BACKUP_STORES[i];
         const store = tx.objectStore(storeName);
@@ -1326,6 +1497,10 @@
     DB_VERSION,
     SYNC_CHANNEL_NAME,
     STORAGE_KEY_API_KEY,
+    TASK_SYNC_PREF,
+    TASK_SYNC_WINDOW,
+    reconcileTaskSync,
+    compareTaskSyncVersions,
     TAB_ID,
     openDB,
     init,

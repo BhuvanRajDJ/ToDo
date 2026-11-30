@@ -168,6 +168,7 @@ document.addEventListener("DOMContentLoaded", async function () {
   }
 
   const DEFAULT_CATEGORIES = ["Inbox", "Work", "Personal", "Health", "Finance"];
+  const BUY_ME_A_COFFEE_URL = ""; // Set to the creator's public support page when available.
 
   const CONFIG_CAPTURE_NEW_GOAL = {
     priorities: [
@@ -6331,6 +6332,13 @@ document.addEventListener("DOMContentLoaded", async function () {
             </div>
           </div>
           <div class="setting_row">
+            <label class="setting_label" for="settings_chrome_task_sync">Sync recent tasks with Chrome</label>
+            <input type="checkbox" id="settings_chrome_task_sync" aria-describedby="chrome_task_sync_hint chrome_task_sync_status" disabled>
+          </div>
+          <p class="field_hint" id="chrome_task_sync_hint">Turn this on in Aurora on each device using the same Chrome account, with Chrome Sync enabled. Chrome can store tasks created in the last 7 days, including their notes, links, and subtasks. Keep sensitive information out of synced tasks.</p>
+          <p class="field_hint" id="chrome_task_sync_status" role="status"></p>
+          <button type="button" class="setting_secondary_btn" id="btn_chrome_task_sync_now" hidden>Sync now</button>
+          <div class="setting_row">
             <span class="setting_label">Backup &amp; Restore</span>
             <div class="backup_actions_row">
               <button type="button" class="setting_primary_btn" id="btn_download_backup">Download backup</button>
@@ -6344,6 +6352,12 @@ document.addEventListener("DOMContentLoaded", async function () {
             <button type="button" class="setting_secondary_btn danger" id="btn_clear_data">Wipe All Local Data</button>
           </div>
         </div>
+        <section class="settings_group" aria-labelledby="support_aurora_heading">
+          <h2 id="support_aurora_heading">Buy Me a Coffee</h2>
+          ${BUY_ME_A_COFFEE_URL
+            ? `<p class="field_hint">Support Aurora’s development with a coffee.</p><a class="link_btn" href="${escapeHTML(BUY_ME_A_COFFEE_URL)}" target="_blank" rel="noopener noreferrer">Buy me a coffee</a>`
+            : '<p class="field_hint">Support link coming soon.</p>'}
+        </section>
       `;
 
       panel.querySelector("#settings_theme_toggle")?.addEventListener("click", (e) => {
@@ -6453,6 +6467,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (this.store.currentView === "settings") this.renderSettingsUI();
       });
 
+      this.bindChromeTaskSyncSettings(panel);
+
       document.getElementById("btn_download_backup")?.addEventListener("click", () => {
         void this.downloadBackupFile();
       });
@@ -6486,6 +6502,57 @@ document.addEventListener("DOMContentLoaded", async function () {
           window.location.reload();
         }
       });
+    }
+
+    bindChromeTaskSyncSettings(panel) {
+      const toggle = panel.querySelector("#settings_chrome_task_sync");
+      const status = panel.querySelector("#chrome_task_sync_status");
+      const syncNow = panel.querySelector("#btn_chrome_task_sync_now");
+
+      const showStatus = (result) => {
+        if (!toggle.isConnected) return;
+        if (typeof result?.enabled !== "boolean") {
+          status.textContent = "Chrome Sync is unavailable here or could not be reached.";
+          return;
+        }
+        toggle.checked = result.enabled;
+        toggle.disabled = false;
+        syncNow.hidden = !result.enabled;
+        syncNow.disabled = false;
+        if (!result.enabled) {
+          status.textContent = "Off on this device. An enabled device removes expired copies the next time it syncs.";
+        } else if (result.failed) {
+          status.textContent = "Chrome could not accept this sync attempt. Your tasks are saved locally. Aurora will retry.";
+        } else if (result.skipped) {
+          status.textContent = `${result.skipped} task changes have stayed on this device because of Chrome’s size limits.`;
+        } else if (Number.isFinite(result.bytes)) {
+          const used = (result.bytes / 1024).toFixed(1);
+          status.textContent = `${used} KB in Chrome storage. Chrome manages delivery to your other devices.`;
+        } else {
+          status.textContent = "On. Chrome manages delivery to your other devices.";
+        }
+      };
+
+      const request = async (message) => {
+        toggle.disabled = true;
+        syncNow.disabled = true;
+        status.textContent = "Checking Chrome Sync…";
+        const result = await sendExtensionMessage(message);
+        if (typeof result?.enabled === "boolean") {
+          showStatus(result);
+        } else {
+          showStatus(await sendExtensionMessage({ type: "CHROME_TASK_SYNC_STATUS" }));
+          status.textContent = "Could not update Chrome Sync. Try again.";
+        }
+      };
+
+      toggle.addEventListener("change", () => {
+        void request({ type: "CHROME_TASK_SYNC_CONFIGURE", enabled: toggle.checked });
+      });
+      syncNow.addEventListener("click", () => {
+        void request({ type: "CHROME_TASK_SYNC_REQUEST" });
+      });
+      sendExtensionMessage({ type: "CHROME_TASK_SYNC_STATUS" }).then(showStatus);
     }
 
     previewAlarmSound(sound) {
