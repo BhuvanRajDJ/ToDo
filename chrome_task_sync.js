@@ -88,23 +88,14 @@ const AuroraChromeTaskSync = (() => {
   }
 
   async function start() {
-    if (!await Storage.getPreference(Storage.TASK_SYNC_PREF, false)) return { enabled: false };
+    if (!await Storage.getPreference(Storage.TASK_SYNC_PREF, false)) {
+      await chrome.alarms.clear(ALARM);
+      return { enabled: false };
+    }
     if (!await chrome.alarms.get(ALARM)) {
       await chrome.alarms.create(ALARM, { periodInMinutes: 60 });
     }
     return sync();
-  }
-
-  function configure(enabled) {
-    return enqueue(async () => {
-      if (enabled) {
-        await Storage.reconcileTaskSync([], true);
-        return start();
-      }
-      await Storage.savePreference(Storage.TASK_SYNC_PREF, false);
-      await chrome.alarms.clear(ALARM);
-      return report({ enabled: false });
-    });
   }
 
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -113,13 +104,12 @@ const AuroraChromeTaskSync = (() => {
     }
   });
   chrome.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === ALARM) void enqueue(sync).catch(console.warn);
+    if (alarm.name === ALARM) void enqueue(start).catch(console.warn);
   });
   chrome.runtime.onStartup.addListener(() => { void enqueue(start).catch(console.warn); });
   chrome.runtime.onInstalled.addListener(() => { void enqueue(start).catch(console.warn); });
 
   return {
-    configure,
     request: () => enqueue(start),
     async getStatus() {
       const enabled = await Storage.getPreference(Storage.TASK_SYNC_PREF, false);

@@ -750,9 +750,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         case "CHROME_TASK_SYNC_STATUS":
           sendResponse(await AuroraChromeTaskSync.getStatus());
           break;
-        case "CHROME_TASK_SYNC_CONFIGURE":
-          sendResponse(await AuroraChromeTaskSync.configure(message.enabled === true));
-          break;
         case "CHROME_TASK_SYNC_REQUEST":
           sendResponse(await AuroraChromeTaskSync.request());
           break;

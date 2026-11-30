@@ -6512,24 +6512,18 @@ document.addEventListener("DOMContentLoaded", async function () {
       const toggle = panel.querySelector("#settings_chrome_task_sync");
       const status = panel.querySelector("#chrome_task_sync_status");
       const syncNow = panel.querySelector("#btn_chrome_task_sync_now");
+      let enabled = false;
+      let revision = 0;
 
       const showStatus = (result) => {
         if (!toggle.isConnected) return;
-        if (typeof result?.enabled !== "boolean") {
-          status.textContent = "Chrome Sync is unavailable here or could not be reached.";
-          return;
-        }
-        toggle.checked = result.enabled;
-        toggle.disabled = false;
-        syncNow.hidden = !result.enabled;
-        syncNow.disabled = false;
-        if (!result.enabled) {
+        if (!enabled) {
           status.textContent = "Off on this device. An enabled device removes expired copies the next time it syncs.";
-        } else if (result.failed) {
+        } else if (result?.failed || (result && result.enabled !== true)) {
           status.textContent = "Chrome could not accept this sync attempt. Your tasks are saved locally. Aurora will retry.";
-        } else if (result.skipped) {
+        } else if (result?.skipped) {
           status.textContent = `${result.skipped} task changes have stayed on this device because of Chrome’s size limits.`;
-        } else if (Number.isFinite(result.bytes)) {
+        } else if (Number.isFinite(result?.bytes)) {
           const used = (result.bytes / 1024).toFixed(1);
           status.textContent = `${used} KB in Chrome storage. Chrome manages delivery to your other devices.`;
         } else {
@@ -6537,26 +6531,45 @@ document.addEventListener("DOMContentLoaded", async function () {
         }
       };
 
-      const request = async (message) => {
-        toggle.disabled = true;
-        syncNow.disabled = true;
-        status.textContent = "Checking Chrome Sync…";
-        const result = await sendExtensionMessage(message);
-        if (typeof result?.enabled === "boolean") {
-          showStatus(result);
-        } else {
-          showStatus(await sendExtensionMessage({ type: "CHROME_TASK_SYNC_STATUS" }));
-          status.textContent = "Could not update Chrome Sync. Try again.";
-        }
+      const renderPreference = () => {
+        toggle.checked = enabled;
+        toggle.disabled = false;
+        syncNow.hidden = !enabled;
+        showStatus();
       };
 
-      toggle.addEventListener("change", () => {
-        void request({ type: "CHROME_TASK_SYNC_CONFIGURE", enabled: toggle.checked });
+      const request = async (type) => {
+        const requestedRevision = ++revision;
+        const result = await sendExtensionMessage({ type });
+        if (requestedRevision === revision) showStatus(result || { failed: true });
+      };
+
+      toggle.addEventListener("change", async () => {
+        const nextEnabled = toggle.checked;
+        ++revision;
+        toggle.disabled = true;
+        try {
+          if (nextEnabled) await Storage.reconcileTaskSync([], true);
+          else await Storage.savePreference(Storage.TASK_SYNC_PREF, false);
+          enabled = nextEnabled;
+          renderPreference();
+          void request("CHROME_TASK_SYNC_REQUEST");
+        } catch (_) {
+          renderPreference();
+          status.textContent = "Could not save your Chrome Sync setting. Try again.";
+        }
       });
       syncNow.addEventListener("click", () => {
-        void request({ type: "CHROME_TASK_SYNC_REQUEST" });
+        status.textContent = "Checking Chrome Sync…";
+        void request("CHROME_TASK_SYNC_REQUEST");
       });
-      sendExtensionMessage({ type: "CHROME_TASK_SYNC_STATUS" }).then(showStatus);
+      Storage.getPreference(Storage.TASK_SYNC_PREF, false).then((value) => {
+        enabled = value === true;
+        renderPreference();
+        if (enabled) void request("CHROME_TASK_SYNC_STATUS");
+      }).catch(() => {
+        status.textContent = "Could not load your Chrome Sync setting. Reopen Settings to try again.";
+      });
     }
 
     previewAlarmSound(sound) {
