@@ -293,7 +293,7 @@
     };
   }
 
-  async function reconcileTaskSync(incoming, seed = false) {
+  async function reconcileTaskSync(incoming, enableMode) {
     const db = await openDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(["tasks", "preferences", TASK_SYNC_STORE], "readwrite");
@@ -307,6 +307,8 @@
       const cutoff = Date.now() - TASK_SYNC_WINDOW;
 
       preference.onsuccess = () => {
+        const seed = enableMode === "enable"
+          || (enableMode === "default" && !preference.result);
         enabled = seed || preference.result?.value === true;
         if (!enabled) return;
         if (seed) preferences.put({ key: TASK_SYNC_PREF, value: true });
@@ -1464,6 +1466,7 @@
           store.put(prepareRecord(storeName, rows[j]));
         }
       }
+      tx.objectStore("preferences").put({ key: TASK_SYNC_PREF, value: false });
       tx.oncomplete = () => resolve(true);
       tx.onerror = (e) => reject(e.target.error || tx.error || new Error("Restore transaction failed."));
       tx.onabort = () => reject(tx.error || new Error("Restore transaction aborted."));

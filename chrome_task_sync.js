@@ -87,13 +87,28 @@ const AuroraChromeTaskSync = (() => {
     }
   }
 
-  async function start() {
+  function nextDailySync(now = new Date()) {
+    const next = new Date(now);
+    next.setHours(2, 0, 0, 0);
+    if (next <= now) {
+      next.setDate(next.getDate() + 1);
+      next.setHours(2, 0, 0, 0);
+    }
+    return next.getTime();
+  }
+
+  async function start(reschedule = false) {
+    if (await Storage.getPreference(Storage.TASK_SYNC_PREF) === undefined) {
+      await Storage.reconcileTaskSync([], "default");
+    }
     if (!await Storage.getPreference(Storage.TASK_SYNC_PREF, false)) {
       await chrome.alarms.clear(ALARM);
       return { enabled: false };
     }
-    if (!await chrome.alarms.get(ALARM)) {
-      await chrome.alarms.create(ALARM, { periodInMinutes: 60 });
+    const alarm = await chrome.alarms.get(ALARM);
+    const when = nextDailySync();
+    if (reschedule || !alarm || alarm.periodInMinutes != null || alarm.scheduledTime !== when) {
+      await chrome.alarms.create(ALARM, { when });
     }
     return sync();
   }
@@ -104,7 +119,7 @@ const AuroraChromeTaskSync = (() => {
     }
   });
   chrome.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === ALARM) void enqueue(start).catch(console.warn);
+    if (alarm.name === ALARM) void enqueue(() => start(true)).catch(console.warn);
   });
   chrome.runtime.onStartup.addListener(() => { void enqueue(start).catch(console.warn); });
   chrome.runtime.onInstalled.addListener(() => { void enqueue(start).catch(console.warn); });

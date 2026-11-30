@@ -6339,7 +6339,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             <label class="setting_label" for="settings_chrome_task_sync">Sync recent tasks with Chrome</label>
             <input type="checkbox" id="settings_chrome_task_sync" aria-describedby="chrome_task_sync_hint chrome_task_sync_status" disabled>
           </div>
-          <p class="field_hint" id="chrome_task_sync_hint">Turn this on in Aurora on each device using the same Chrome account, with Chrome Sync enabled. Chrome can store tasks created in the last 7 days, including their notes, links, and subtasks. Keep sensitive information out of synced tasks.</p>
+          <p class="field_hint" id="chrome_task_sync_hint">Sync runs when tasks change and daily at 2:00 a.m. on each device. Use the same Chrome account with Chrome Sync enabled. Chrome can store tasks created in the last 7 days, including their notes, links, and subtasks. Keep sensitive information out of synced tasks.</p>
           <p class="field_hint" id="chrome_task_sync_status" role="status"></p>
           <button type="button" class="setting_secondary_btn" id="btn_chrome_task_sync_now" hidden>Sync now</button>
           <div class="setting_row">
@@ -6501,7 +6501,9 @@ document.addEventListener("DOMContentLoaded", async function () {
           danger: true
         });
         if (typed === "clear storage") {
-          await Storage.closeAndDeleteDatabase();
+          if (await Storage.closeAndDeleteDatabase()) {
+            await Storage.savePreference(Storage.TASK_SYNC_PREF, false);
+          }
           try { localStorage.clear(); } catch (_) {}
           window.location.reload();
         }
@@ -6549,7 +6551,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         ++revision;
         toggle.disabled = true;
         try {
-          if (nextEnabled) await Storage.reconcileTaskSync([], true);
+          if (nextEnabled) await Storage.reconcileTaskSync([], "enable");
           else await Storage.savePreference(Storage.TASK_SYNC_PREF, false);
           enabled = nextEnabled;
           renderPreference();
@@ -6563,10 +6565,10 @@ document.addEventListener("DOMContentLoaded", async function () {
         status.textContent = "Checking Chrome Sync…";
         void request("CHROME_TASK_SYNC_REQUEST");
       });
-      Storage.getPreference(Storage.TASK_SYNC_PREF, false).then((value) => {
-        enabled = value === true;
+      Storage.getPreference(Storage.TASK_SYNC_PREF).then(async (value) => {
+        enabled = value === undefined ? (await Storage.reconcileTaskSync([], "default")).enabled : value === true;
         renderPreference();
-        if (enabled) void request("CHROME_TASK_SYNC_STATUS");
+        if (enabled) void request(value === undefined ? "CHROME_TASK_SYNC_REQUEST" : "CHROME_TASK_SYNC_STATUS");
       }).catch(() => {
         status.textContent = "Could not load your Chrome Sync setting. Reopen Settings to try again.";
       });
