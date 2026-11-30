@@ -43,6 +43,30 @@ document.addEventListener("DOMContentLoaded", async function () {
     return getLocalDateString(d);
   }
 
+  function computeNextRecurringDueDate(dueDateStr, recurring) {
+    const base = parseLocalDate(dueDateStr || getLocalDateString());
+    if (recurring === "daily") {
+      base.setDate(base.getDate() + 1);
+      return getLocalDateString(base);
+    }
+    if (recurring === "weekly") {
+      base.setDate(base.getDate() + 7);
+      return getLocalDateString(base);
+    }
+    if (recurring === "monthly") {
+      const year = base.getFullYear();
+      const month = base.getMonth();
+      const day = base.getDate();
+      const targetMonthRaw = month + 1;
+      const targetYear = year + Math.floor(targetMonthRaw / 12);
+      const targetMonth = targetMonthRaw % 12;
+      const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+      const clampedDay = Math.min(day, lastDay);
+      return getLocalDateString(new Date(targetYear, targetMonth, clampedDay, 12, 0, 0, 0));
+    }
+    return getLocalDateString(base);
+  }
+
   function getISOWeekKey(date = new Date()) {
     const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
     const dayNum = d.getDay() || 7;
@@ -900,6 +924,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         completed: nowCompleted,
         completedDate: nowCompleted ? new Date().toISOString() : null
       });
+      const xpDelta = (next.estimatedDuration || 25) * 4;
+      const isRecurringCompletion = nowCompleted && Boolean(next.recurring && next.recurring !== "none");
 
       this.taskMap.set(key, next);
       const idx = this.tasks.findIndex((t) => String(t.id) === key);
@@ -907,58 +933,144 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (nowCompleted) {
         if (idx !== -1) this.tasks.splice(idx, 1);
         this.completedCount += 1;
-        const xpDelta = (next.estimatedDuration || 25) * 4;
         this.awardXP(xpDelta);
         SoundEffects.playCompletionChime();
         this.emit("celebrate", { taskId: next.id });
-        if (next.recurring && next.recurring !== "none") {
-          this.handleRecurringRecreation(next);
-        }
       } else {
         if (idx === -1) this.tasks.push(next);
         this.completedCount = Math.max(0, this.completedCount - 1);
-        this.awardXP(-((next.estimatedDuration || 25) * 4));
+        this.awardXP(-xpDelta);
       }
 
       this._invalidateCompletedCaches();
 
-      Storage.putItem("tasks", this._stripInternalFields(next))
-        .then(() => Storage.broadcastDataChanged("tasks"))
-        .catch((err) => this.emit("storageError", err));
+      let onUndo = opts.noUndo ? null : () => this.toggleTaskComplete(next.id, { noUndo: true });
+
+      if (isRecurringCompletion) {
+        const nextDueDate = computeNextRecurringDueDate(next.dueDate || getLocalDateString(), next.recurring);
+        const nextDraft = {
+          title: next.title,
+          description: next.description,
+          url: next.url || "",
+          dueDate: nextDueDate,
+          priority: next.priority,
+          category: next.category,
+          isLater: false,
+          recurring: next.recurring,
+          estimatedDuration: next.estimatedDuration,
+          subtasks: (next.subtasks || []).map((s) => ({ ...s, completed: false })),
+          focusSessions: [],
+          createdAt: new Date().toISOString()
+        };
+
+        const undoState = { cancelled: false };
+        const txPromise = Storage.completeRecurringTaskTransaction(
+          this._stripInternalFields(next),
+          nextDraft,
+          this.nextId
+        )
+          .then((res) => {
+            if (undoState.cancelled || !res || !res.spawnedRecord) return res;
+            const spawnedTask = this._prepareTaskInMemory(res.spawnedRecord);
+            if (Number(spawnedTask.id) >= this.nextId) this.nextId = Number(spawnedTask.id) + 1;
+            const spawnedKey = String(spawnedTask.id);
+            if (!this.taskMap.has(spawnedKey)) {
+              this.taskMap.set(spawnedKey, spawnedTask);
+              this.tasks.push(spawnedTask);
+              const catChanged = spawnedTask.id !== "general_focus" && this._incCategory(spawnedTask.category, 1);
+              if (catChanged) this.emit("categoriesChanged", this.getCategories());
+              this.emit("taskAdded", { task: spawnedTask });
+              this.emit("tasksUpdated", this.tasks);
+            }
+            Storage.broadcastDataChanged("tasks");
+            return res;
+          })
+          .catch((err) => {
+            if (!undoState.cancelled) {
+              this.taskMap.set(key, prev);
+              if (!this.tasks.some((t) => String(t.id) === key)) this.tasks.push(prev);
+              this.completedCount = Math.max(0, this.completedCount - 1);
+              this.awardXP(-xpDelta);
+              this._invalidateCompletedCaches();
+              this.emit("taskUpdated", { task: prev, prev: next });
+              this.emit("tasksUpdated", this.tasks);
+              this.emit("storageError", err);
+            }
+            return null;
+          });
+
+        if (!opts.noUndo) {
+          onUndo = () => {
+            undoState.cancelled = true;
+            return this.undoRecurringCompletion(next.id, prev, xpDelta, txPromise);
+          };
+        }
+      } else {
+        Storage.putItem("tasks", this._stripInternalFields(next))
+          .then(() => Storage.broadcastDataChanged("tasks"))
+          .catch((err) => this.emit("storageError", err));
+      }
 
       this.emit("taskUpdated", { task: next, prev });
       this.emit("tasksUpdated", this.tasks);
 
       if (!opts.silent) {
         this.emit("notification", {
-          message: nowCompleted ? `Completed "${next.title}" (+${(next.estimatedDuration || 25) * 4} XP)` : `Restored "${next.title}"`,
+          message: nowCompleted ? `Completed "${next.title}" (+${xpDelta} XP)` : `Restored "${next.title}"`,
           type: nowCompleted ? "success" : "info",
           undoLabel: opts.noUndo ? "" : "Undo",
-          onUndo: opts.noUndo ? null : () => this.toggleTaskComplete(next.id, { noUndo: true })
+          onUndo
         });
       }
       return next;
     }
 
-    handleRecurringRecreation(task) {
-      const nextDate = parseLocalDate(task.dueDate || getLocalDateString());
-      if (task.recurring === "daily") nextDate.setDate(nextDate.getDate() + 1);
-      else if (task.recurring === "weekly") nextDate.setDate(nextDate.getDate() + 7);
-      else if (task.recurring === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
+    async undoRecurringCompletion(originalId, prevSnapshot, xpDelta, txPromise) {
+      const res = await txPromise;
+      const key = String(originalId);
+      const current = this.taskMap.get(key) || prevSnapshot;
+      if (!current) return null;
 
-      setTimeout(() => {
-        this.addTask({
-          title: task.title,
-          description: task.description,
-          url: task.url || "",
-          dueDate: getLocalDateString(nextDate),
-          priority: task.priority,
-          category: task.category,
-          recurring: task.recurring,
-          estimatedDuration: task.estimatedDuration,
-          subtasks: (task.subtasks || []).map((s) => ({ ...s, completed: false }))
-        }, { silent: true });
-      }, 350);
+      const restored = this._prepareTaskInMemory({
+        ...current,
+        completed: false,
+        completedDate: null
+      });
+      this.taskMap.set(key, restored);
+      if (!this.tasks.some((t) => String(t.id) === key)) {
+        this.tasks.push(restored);
+      }
+      if (current.completed) {
+        this.completedCount = Math.max(0, this.completedCount - 1);
+        this.awardXP(-xpDelta);
+      }
+      this._invalidateCompletedCaches();
+
+      const spawnedId = res && res.spawnedRecord ? res.spawnedRecord.id : null;
+      if (spawnedId !== null && spawnedId !== undefined) {
+        const spawnedKey = String(spawnedId);
+        const spawned = this.taskMap.get(spawnedKey);
+        if (spawned && !spawned.completed) {
+          this.taskMap.delete(spawnedKey);
+          const sIdx = this.tasks.findIndex((t) => String(t.id) === spawnedKey);
+          if (sIdx !== -1) this.tasks.splice(sIdx, 1);
+          const catChanged = spawned.id !== "general_focus" && this._incCategory(spawned.category, -1);
+          if (catChanged) this.emit("categoriesChanged", this.getCategories());
+          this.emit("taskDeleted", { id: spawned.id, task: spawned });
+        }
+      }
+
+      try {
+        await Storage.undoRecurringCompletionTransaction(this._stripInternalFields(restored), spawnedId);
+        Storage.broadcastDataChanged("tasks");
+      } catch (err) {
+        this.emit("storageError", err);
+      }
+
+      this.emit("taskUpdated", { task: restored, prev: current });
+      this.emit("tasksUpdated", this.tasks);
+      this.emit("notification", { message: `Restored "${restored.title}"`, type: "info" });
+      return restored;
     }
 
     addSubtask(taskId, title) {
@@ -2180,6 +2292,12 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.confirmCancelBtn = document.getElementById("confirm_cancel_btn");
       this.confirmOkBtn = document.getElementById("confirm_ok_btn");
 
+      this.restoreDialog = document.getElementById("restore_confirm_dialog");
+      this.restoreComparisonBox = document.getElementById("restore_comparison_box");
+      this.restoreDownloadFirstBtn = document.getElementById("restore_download_first_btn");
+      this.restoreCancelBtn = document.getElementById("restore_cancel_btn");
+      this.restoreConfirmBtn = document.getElementById("restore_confirm_btn");
+
       // Live Regions
       this.toastRegion = document.getElementById("toast_region");
       this.srAssertive = document.getElementById("sr_assertive_region");
@@ -2572,13 +2690,11 @@ document.addEventListener("DOMContentLoaded", async function () {
           Storage.savePreference("welcome_dialog_shown", true).catch(() => {});
         });
       }
-      const welcomeQuizBtn = document.getElementById("welcome_start_quiz_btn");
-      if (welcomeQuizBtn) {
-        welcomeQuizBtn.addEventListener("click", () => {
-          if (this.welcomeInlineCard) this.welcomeInlineCard.hidden = true;
-          this.store.welcomeDialogShown = true;
-          Storage.savePreference("welcome_dialog_shown", true).catch(() => {});
-          this.openPersonalityQuiz();
+      const welcomeAddFirstBtn = document.getElementById("welcome_add_first_task_btn");
+      if (welcomeAddFirstBtn) {
+        welcomeAddFirstBtn.addEventListener("click", () => {
+          this.quickAddInput?.focus();
+          this.quickAddInput?.scrollIntoView({ block: "nearest" });
         });
       }
 
@@ -2824,6 +2940,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.bindHabitDialogInteractions();
       this.bindPersonalityDialogInteractions();
       this.bindConfirmDialogInteractions();
+      this.bindRestoreDialogInteractions();
       this.bindTimerInteractions();
 
       // Global Keyboard Shortcuts (IME-safe)
@@ -3079,6 +3196,19 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.quickAddInput.value = "";
       this.quickAddState.attachedTab = null;
       this.updateAttachedTabChipUI();
+
+      if (this.welcomeInlineCard && !this.welcomeInlineCard.hidden) {
+        this.welcomeInlineCard.hidden = true;
+        this.store.welcomeDialogShown = true;
+        Storage.savePreference("welcome_dialog_shown", true).catch(() => {});
+      }
+
+      if (!isLater && dueDate <= getLocalDateString() && this.todayVirtualList) {
+        const userActiveCount = this.store.tasks.filter((t) => t.id !== "general_focus").length;
+        if (userActiveCount <= 3) {
+          this.todayVirtualList.setExpanded(`task_${task.id}`, true);
+        }
+      }
       this.quickAddInput.focus();
     }
 
@@ -3319,10 +3449,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           this.isSubmitting = true;
           if (this.activeEditingHabitId !== null) {
             this.store.updateHabit(this.activeEditingHabitId, { title, category: cat, color });
-            this.evaluateHabitWithAI(title, this.activeEditingHabitId);
           } else {
-            const created = this.store.addHabit(title, cat, color);
-            if (created) this.evaluateHabitWithAI(title, created.id);
+            this.store.addHabit(title, cat, color);
           }
           this.closeHabitSheet();
         });
@@ -3383,6 +3511,128 @@ document.addEventListener("DOMContentLoaded", async function () {
           resolve(this.confirmRequireInput ? null : false);
         }
       });
+    }
+
+    bindRestoreDialogInteractions() {
+      if (!this.restoreDialog) return;
+      this.restoreDownloadFirstBtn?.addEventListener("click", async () => {
+        await this.downloadBackupFile();
+      });
+      this.restoreCancelBtn?.addEventListener("click", () => {
+        const resolve = this.restoreResolver;
+        this.restoreResolver = null;
+        this.closeDialog(this.restoreDialog);
+        if (resolve) resolve(false);
+      });
+      this.restoreConfirmBtn?.addEventListener("click", () => {
+        const resolve = this.restoreResolver;
+        this.restoreResolver = null;
+        this.closeDialog(this.restoreDialog);
+        if (resolve) resolve(true);
+      });
+      this.restoreDialog.addEventListener("close", () => {
+        if (this.restoreResolver) {
+          const resolve = this.restoreResolver;
+          this.restoreResolver = null;
+          resolve(false);
+        }
+      });
+    }
+
+    showRestoreConfirmDialog(currentCounts, backupSummary) {
+      if (!this.restoreDialog) return Promise.resolve(false);
+      if (this.restoreResolver) {
+        this.restoreResolver(false);
+        this.restoreResolver = null;
+      }
+      if (this.restoreComparisonBox) {
+        const exportedLabel = backupSummary.exportedAt ? getLocalDateString(backupSummary.exportedAt) : "Unknown date";
+        this.restoreComparisonBox.innerHTML = `
+          <div class="restore_compare_grid">
+            <div class="restore_compare_col">
+              <strong>Current Profile</strong>
+              <span>${currentCounts.tasks} tasks · ${currentCounts.habits} habits</span>
+              <span>${currentCounts.routines} routines · ${currentCounts.journal} journal</span>
+            </div>
+            <div class="restore_compare_col">
+              <strong>Backup (${escapeHTML(exportedLabel)})</strong>
+              <span>${backupSummary.tasks} tasks · ${backupSummary.habits} habits</span>
+              <span>${backupSummary.routines} routines · ${backupSummary.journal} journal</span>
+            </div>
+          </div>
+        `;
+      }
+      this.openDialog(this.restoreDialog);
+      return new Promise((resolve) => {
+        this.restoreResolver = resolve;
+      });
+    }
+
+    async downloadBackupFile() {
+      try {
+        const payload = await Storage.exportBackup();
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `aurora-backup-${getLocalDateString()}.json`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        this.showToast("Backup file downloaded", "success");
+        return true;
+      } catch (err) {
+        this.showToast(err?.message || "Could not export backup", "error");
+        return false;
+      }
+    }
+
+    async handleRestoreBackupFile(file) {
+      if (!file) return;
+      let parsed;
+      try {
+        const text = await file.text();
+        parsed = JSON.parse(text);
+      } catch (_) {
+        this.showToast("Invalid JSON file. Existing data was not changed.", "error");
+        return;
+      }
+
+      const validation = Storage.validateBackup(parsed);
+      if (!validation.valid) {
+        this.showToast(`${validation.error} Existing data was not changed.`, "error");
+        return;
+      }
+
+      let currentBackup;
+      try {
+        currentBackup = await Storage.exportBackup();
+      } catch (_) {
+        currentBackup = {
+          counts: {
+            tasks: this.store.tasks.filter((t) => t.id !== "general_focus").length + this.store.completedCount,
+            routines: this.store.routines.length,
+            habits: this.store.habits.length,
+            journal: Object.keys(this.store.journal).length
+          }
+        };
+      }
+
+      const currentCounts = currentBackup.counts || { tasks: 0, routines: 0, habits: 0, journal: 0 };
+      const hasExistingData = (currentCounts.tasks + currentCounts.routines + currentCounts.habits + currentCounts.journal) > 0;
+      if (hasExistingData) {
+        const confirmed = await this.showRestoreConfirmDialog(currentCounts, validation.summary);
+        if (!confirmed) return;
+      }
+
+      try {
+        await Storage.restoreBackup(parsed);
+        this.showToast("Backup restored. Reloading workspace...", "success");
+        setTimeout(() => window.location.reload(), 250);
+      } catch (err) {
+        this.showToast(err?.message || "Restore failed. Existing data was kept intact.", "error");
+      }
     }
 
     bindTimerInteractions() {
@@ -4211,7 +4461,14 @@ document.addEventListener("DOMContentLoaded", async function () {
               const btn = e.target.closest("[data-empty-action]");
               if (!btn) return;
               const act = btn.getAttribute("data-empty-action");
-              if (act === "add-task") this.openBottomSheet();
+              if (act === "add-task") {
+                if (this.store.currentView === "today" && this.quickAddInput) {
+                  this.quickAddInput.focus();
+                  this.quickAddInput.scrollIntoView({ block: "nearest" });
+                } else {
+                  this.openBottomSheet();
+                }
+              }
               else if (act === "goto-today") this.store.setView("today");
               else if (act === "clear-filters") this.store.setFilters("", "All", "All");
             });
@@ -4248,9 +4505,9 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
       return `
         <div class="empty_state">
-          <h3>Clear canvas</h3>
-          <p>Nothing pending here. Capture your next priority when ready.</p>
-          <button type="button" class="sheet_primary_commit" data-empty-action="add-task">+ Add Task</button>
+          <h3>Ready for your first task</h3>
+          <p>Add a task above, add steps, and start a focus block.</p>
+          <button type="button" class="sheet_primary_commit" data-empty-action="add-task">+ Add your first task</button>
         </div>
       `;
     }
@@ -4631,7 +4888,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.routinePlanBusy = true;
       this.renderRoutinePlan();
       try {
-        if (!this.geminiApiKey) throw new Error("Add a Gemini API key in Settings → Voice and AI.");
+        if (!this.geminiApiKey) throw new Error("Add a Gemini API key in Settings → Optional Gemini AI.");
         if (!tasks.length && !existing.length) throw new Error("Add a task or block for this day so Aurora has something to plan around.");
         if (date < getLocalDateString(now)) throw new Error("Choose today or a future date to generate a plan.");
         if (!windows.length) throw new Error("There is no remaining planning time on this date.");
@@ -4962,9 +5219,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           const catSel = document.getElementById("habit_quick_cat");
           const title = input ? input.value.trim() : "";
           if (!title) return;
-          const created = this.store.addHabit(title, catSel ? catSel.value : "Routine", "indigo");
+          this.store.addHabit(title, catSel ? catSel.value : "Routine", "indigo");
           if (input) input.value = "";
-          if (created) this.evaluateHabitWithAI(title, created.id);
         });
       }
 
@@ -5977,16 +6233,24 @@ document.addEventListener("DOMContentLoaded", async function () {
       panel.innerHTML = `
         <section class="settings_group" id="ai_connection_settings" aria-labelledby="ai_connection_heading">
           <div class="settings_header_with_badge">
-            <h2 id="ai_connection_heading" tabindex="-1">Voice and AI</h2>
-            <span class="badge_key_status ${this.geminiApiKey ? "active" : "inactive"}">${this.geminiManaged ? "Managed" : this.geminiApiKey ? "Configured" : "Setup needed"}</span>
+            <h2 id="ai_connection_heading" tabindex="-1">Optional Gemini AI</h2>
+            <span class="badge_key_status ${this.geminiApiKey ? "active" : "inactive"}">${this.geminiManaged ? "Managed" : this.geminiApiKey ? "Configured" : "Off"}</span>
           </div>
+          <p class="field_hint">Aurora works offline without an API key. Connecting a key only enables manual task Breakdown and AI Today Plan.</p>
+          <p class="field_hint">Breakdown sends only the task title and notes to Google Gemini. AI Today Plan sends task titles, priorities, categories, and durations.</p>
           ${this.geminiManaged ? "<p>Your organization manages this connection.</p>" : `
+            ${this.geminiApiKey ? `
+              <div class="setting_row">
+                <span class="setting_label">Gemini Connection</span>
+                <button type="button" class="setting_secondary_btn danger" id="btn_disconnect_gemini">Disconnect</button>
+              </div>
+            ` : ""}
             <details id="ai_key_details" ${!this.geminiApiKey ? "open" : ""}>
               <summary>${this.geminiApiKey ? "Replace API key" : "Add API key"}</summary>
               <form id="ai_key_form" class="ai_key_form">
                 <label for="ai_key_entry" class="field_label">Gemini API key</label>
                 <input id="ai_key_entry" class="field_input" type="password" autocomplete="off" spellcheck="false" required aria-describedby="ai_key_hint">
-                <p id="ai_key_hint" class="field_hint">Aurora stores the key on this device and keeps it hidden after saving.</p>
+                <p id="ai_key_hint" class="field_hint">Aurora stores the key locally on this device and removes it when you click Disconnect.</p>
                 <div class="ai_key_actions">
                   <button type="submit" class="setting_primary_btn">Verify and save</button>
                   <a class="link_btn" href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">Get a Gemini API key</a>
@@ -6064,6 +6328,15 @@ document.addEventListener("DOMContentLoaded", async function () {
               <button type="button" class="pill_btn ${this.store.alarmSound === "steady_ascent" ? "active" : ""}" data-sound="steady_ascent">Steady Ascent</button>
             </div>
           </div>
+          <div class="setting_row">
+            <span class="setting_label">Backup &amp; Restore</span>
+            <div class="backup_actions_row">
+              <button type="button" class="setting_primary_btn" id="btn_download_backup">Download backup</button>
+              <button type="button" class="setting_secondary_btn" id="btn_restore_backup">Restore backup</button>
+              <input type="file" id="restore_backup_file_input" accept=".json,application/json" hidden>
+            </div>
+          </div>
+          <p class="field_hint">Backups include tasks, subtasks, routines, habits, journal entries, saved plans, focus history, XP, and preferences. Your Gemini API key and active timer state are excluded.</p>
           <div class="setting_row">
             <span class="setting_label">Local Database</span>
             <button type="button" class="setting_secondary_btn danger" id="btn_clear_data">Wipe All Local Data</button>
@@ -6164,10 +6437,40 @@ document.addEventListener("DOMContentLoaded", async function () {
         panel.querySelector("#ai_connection_settings")?.scrollIntoView({ block: "start" });
       }
 
+      document.getElementById("btn_disconnect_gemini")?.addEventListener("click", async () => {
+        const ok = await this.showConfirmDialog({
+          title: "Disconnect Gemini AI",
+          message: "Remove your saved Gemini API key from this device? Tasks and local planning stay untouched.",
+          okLabel: "Disconnect",
+          danger: true
+        });
+        if (!ok) return;
+        await Storage.clearApiKey();
+        this.geminiApiKey = "";
+        this.showToast("Gemini API key removed", "info");
+        if (this.store.currentView === "settings") this.renderSettingsUI();
+      });
+
+      document.getElementById("btn_download_backup")?.addEventListener("click", () => {
+        void this.downloadBackupFile();
+      });
+
+      const restoreInput = document.getElementById("restore_backup_file_input");
+      document.getElementById("btn_restore_backup")?.addEventListener("click", () => {
+        if (restoreInput) {
+          restoreInput.value = "";
+          restoreInput.click();
+        }
+      });
+      restoreInput?.addEventListener("change", (e) => {
+        const file = e.target.files?.[0];
+        if (file) void this.handleRestoreBackupFile(file);
+      });
+
       document.getElementById("btn_clear_data")?.addEventListener("click", async () => {
         const typed = await this.showConfirmDialog({
           title: "Wipe All Local Data",
-          message: 'This permanently deletes all tasks, habits, routines, and journal entries. Type "clear storage" to confirm.',
+          message: 'Download a backup first if you want to keep your history. This permanently deletes all tasks, habits, routines, and journal entries. Type "clear storage" to confirm.',
           requireInput: true,
           inputLabel: "Confirmation",
           inputPlaceholder: "clear storage",
@@ -6645,7 +6948,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         const path = "models?pageSize=100" + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "");
         const { status, data } = await this.fetchGemini(path, apiKey);
         if (status === 400 || status === 401 || status === 403) {
-          throw new Error("Gemini rejected the connection. Check Voice and AI in Settings.");
+          throw new Error("Gemini rejected the connection. Check Optional Gemini AI in Settings.");
         }
         if (status !== 200 || !Array.isArray(data?.models)) {
           throw new Error("Gemini’s model list is unavailable. Try again shortly.");
@@ -6672,7 +6975,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         throw new Error("Connect to the internet to use Gemini.");
       }
       const apiKey = this.geminiApiKey;
-      if (!apiKey) throw new Error("Add a Gemini API key in Settings under Voice and AI.");
+      if (!apiKey) throw new Error("Add a Gemini API key in Settings under Optional Gemini AI.");
       const models = (await this.getCandidateGeminiModels(apiKey)).slice(0, 4);
       let busyModel;
       let missingModel = false;
@@ -6681,7 +6984,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         const { status, data } = await this.fetchGemini(path, apiKey, bodyPayload);
         if (status === 200 && data) return { data, model };
         if (status === 401 || status === 403 || (status === 400 && data?.error?.details?.some((detail) => detail.reason === "API_KEY_INVALID"))) {
-          throw new Error("Gemini rejected the connection. Check Voice and AI in Settings.");
+          throw new Error("Gemini rejected the connection. Check Optional Gemini AI in Settings.");
         }
         if (status === 404) {
           missingModel = true;
@@ -6788,19 +7091,22 @@ document.addEventListener("DOMContentLoaded", async function () {
           <div class="today_ai_header">
             <div class="today_ai_title_group">
               <h3>Focus Strategist</h3>
-              <span class="today_ai_tag">${profile ? escapeHTML(profile.archetype) : "Heuristic + AI"}</span>
+              <span class="today_ai_tag">${profile ? escapeHTML(profile.archetype) : "Local Planner"}</span>
             </div>
             <div class="today_ai_actions">
               <button type="button" id="btn_today_ai_plan" class="today_ai_btn primary">Plan Today</button>
               <button type="button" id="btn_today_ai_prioritize" class="today_ai_btn secondary">Smart Order</button>
+              ${this.geminiApiKey ? `<button type="button" id="btn_today_gemini_plan" class="today_ai_btn secondary" title="Sends up to 25 task titles, priorities, tags, and durations to Google Gemini">AI Plan (Gemini)</button>` : ""}
               ${this.todayAIPlan || this.todayAITaskOrder ? `<button type="button" id="btn_today_ai_reset" class="today_ai_btn text_only">Reset</button>` : ""}
             </div>
           </div>
+          ${this.geminiApiKey ? `<p class="field_hint">Plan Today and Smart Order run locally. AI Plan sends task titles, priorities, tags, and durations to Google Gemini.</p>` : ""}
           <div id="today_ai_plan_result" class="today_ai_plan_result"></div>
         `;
         if (this.todayAIPlan) this.renderTodayAIPlanDetails(this.todayAIPlan, todayTasks);
-        document.getElementById("btn_today_ai_plan")?.addEventListener("click", () => this.generateTodayAIPlan(todayTasks));
+        document.getElementById("btn_today_ai_plan")?.addEventListener("click", () => this.generateTodayLocalPlan(todayTasks));
         document.getElementById("btn_today_ai_prioritize")?.addEventListener("click", () => this.autoPrioritizeTodayTasks(todayTasks));
+        document.getElementById("btn_today_gemini_plan")?.addEventListener("click", () => this.generateTodayAIPlan(todayTasks));
         document.getElementById("btn_today_ai_reset")?.addEventListener("click", () => {
           this.todayAIPlan = null;
           this.todayAITaskOrder = null;
@@ -6850,21 +7156,29 @@ document.addEventListener("DOMContentLoaded", async function () {
       };
     }
 
+    generateTodayLocalPlan(todayTasks) {
+      if (todayTasks.length === 0) {
+        this.showToast("Add at least 1 task for today first", "info");
+        return;
+      }
+      const plan = this.generateHeuristicDailyPlan(todayTasks);
+      this.todayAIPlan = plan;
+      this.todayAITaskOrder = plan.recommendedOrder.map((r) => r.taskId);
+      this.renderTodayTaskList();
+    }
+
     async generateTodayAIPlan(todayTasks) {
       if (todayTasks.length === 0) {
         this.showToast("Add at least 1 task for today first", "info");
         return;
       }
       if (!this.geminiApiKey || (typeof navigator !== "undefined" && !navigator.onLine)) {
-        const plan = this.generateHeuristicDailyPlan(todayTasks);
-        this.todayAIPlan = plan;
-        this.todayAITaskOrder = plan.recommendedOrder.map((r) => r.taskId);
-        this.renderTodayTaskList();
+        this.generateTodayLocalPlan(todayTasks);
         return;
       }
 
       const resultEl = document.getElementById("today_ai_plan_result");
-      if (resultEl) resultEl.innerHTML = `<div class="ai_coach_loading">Planning today's focus...</div>`;
+      if (resultEl) resultEl.innerHTML = `<div class="ai_coach_loading">Planning today's focus with Gemini...</div>`;
 
       // Cap payload to top 25 tasks so large backlogs never bloat prompt serialization
       const capped = todayTasks.slice(0, 25).map((t) => ({
@@ -6888,7 +7202,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           this.todayAITaskOrder = plan.recommendedOrder.map((r) => r.taskId);
         }
         this.renderTodayTaskList();
-      } catch (_) {
+      } catch (err) {
+        this.showToast(err?.message || "Gemini unavailable. Applied local priority plan.", "warning");
         const fallback = this.generateHeuristicDailyPlan(todayTasks);
         this.todayAIPlan = fallback;
         this.todayAITaskOrder = fallback.recommendedOrder.map((r) => r.taskId);
@@ -6896,33 +7211,16 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
     }
 
-    async autoPrioritizeTodayTasks(todayTasks) {
+    autoPrioritizeTodayTasks(todayTasks) {
       if (todayTasks.length <= 1) return;
       const weights = { High: 3, Medium: 2, Low: 1 };
       const fallbackOrder = [...todayTasks]
         .sort((a, b) => (weights[b.priority] || 2) - (weights[a.priority] || 2) || (a.estimatedDuration || 25) - (b.estimatedDuration || 25))
         .map((t) => t.id);
 
-      if (!this.geminiApiKey || (typeof navigator !== "undefined" && !navigator.onLine)) {
-        this.todayAITaskOrder = fallbackOrder;
-        this.renderTodayTaskList();
-        this.showToast("Tasks ordered by leverage", "success");
-        return;
-      }
-
-      const capped = todayTasks.slice(0, 25).map((t) => ({ id: t.id, title: t.title, priority: t.priority, duration: t.estimatedDuration || 25 }));
-      try {
-        const { data } = await this.callGeminiWithFallback({
-          contents: [{ parts: [{ text: `Order these task IDs by impact: ${JSON.stringify(capped)}. Return ONLY a JSON array of IDs.` }] }],
-          generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
-        });
-        const ordered = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || "[]");
-        this.todayAITaskOrder = Array.isArray(ordered) && ordered.length ? ordered : fallbackOrder;
-      } catch (_) {
-        this.todayAITaskOrder = fallbackOrder;
-      }
+      this.todayAITaskOrder = fallbackOrder;
       this.renderTodayTaskList();
-      this.showToast("Smart order applied", "success");
+      this.showToast("Tasks ordered by priority", "success");
     }
 
     renderTodayAIPlanDetails(plan, todayTasks) {
@@ -6955,20 +7253,42 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     generateTomorrowBlueprint() {
+      const todayStr = getLocalDateString();
+      const tomStr = getNDaysFromNow(1);
       const active = this.getFilteredActiveTasks("all");
-      const keystone = active.find((t) => t.priority === "High") || active[0];
-      if (!keystone) {
+      if (active.length === 0) {
         this.showToast("Add a task before planning tomorrow.", "info");
         return;
       }
-      const supporting = active.filter((t) => t.id !== keystone.id).slice(0, 2).map((t) => ({ taskId: t.id, title: t.title, estimatedDuration: t.estimatedDuration || 25 }));
+
+      const weights = { High: 3, Medium: 2, Low: 1 };
+      const byPriority = (a, b) => (weights[b.priority] || 2) - (weights[a.priority] || 2);
+
+      const alreadyTomorrow = active.filter((t) => !t.isLater && t.dueDate === tomStr).sort(byPriority);
+      const unfinishedToday = active.filter((t) => !t.isLater && t.dueDate && t.dueDate <= todayStr).sort(byPriority);
+      const backlog = active.filter((t) => t.isLater || !t.dueDate).sort(byPriority);
+
+      const suggested = [...alreadyTomorrow, ...unfinishedToday, ...backlog].slice(0, 3);
+      const items = suggested.map((t) => ({
+        taskId: t.id,
+        title: t.title,
+        priority: t.priority || "Medium",
+        category: t.category || "Inbox",
+        oldDueDate: t.dueDate || "",
+        oldIsLater: Boolean(t.isLater),
+        estimatedDuration: t.estimatedDuration || 25,
+        selected: true
+      }));
+
+      const primary = items[0] || null;
       const draft = {
-        keystoneTaskId: keystone.id,
-        keystoneTitle: keystone.title,
-        keystonePriority: keystone.priority || "High",
-        keystoneCategory: keystone.category || "Work",
+        keystoneTaskId: primary ? primary.taskId : null,
+        keystoneTitle: primary ? primary.title : "Select tasks for tomorrow",
+        keystonePriority: primary ? primary.priority : "Medium",
+        keystoneCategory: primary ? primary.category : "Inbox",
         microStarter: "",
-        supportingTasks: supporting,
+        items,
+        supportingTasks: items.slice(1),
         committed: false
       };
       this.tomorrowPlanDraft = draft;
@@ -6979,27 +7299,126 @@ document.addEventListener("DOMContentLoaded", async function () {
     renderTomorrowBlueprintDetails(slot, plan) {
       const tomStr = getNDaysFromNow(1);
       const committed = Boolean(plan.committed && plan.targetDate === tomStr);
+      const items = Array.isArray(plan.items) ? plan.items : [
+        ...(plan.keystoneTaskId ? [{
+          taskId: plan.keystoneTaskId,
+          title: plan.keystoneTitle,
+          oldDueDate: tomStr,
+          oldIsLater: false,
+          estimatedDuration: 25,
+          selected: true
+        }] : []),
+        ...(plan.supportingTasks || []).map((s) => ({ ...s, oldDueDate: tomStr, oldIsLater: false, selected: true }))
+      ];
+
+      if (committed) {
+        slot.innerHTML = `
+          <div class="tomorrow_plan_card">
+            <h4>🎯 ${escapeHTML(plan.keystoneTitle || "Keystone Goal")}</h4>
+            ${plan.microStarter ? `<p>${escapeHTML(plan.microStarter)}</p>` : ""}
+            <div class="tomorrow_committed_banner">✓ Locked in for ${tomStr}</div>
+          </div>
+        `;
+        return;
+      }
+
+      const selectedIds = new Set(items.map((i) => String(i.taskId)));
+      const laterTasks = this.getFilteredActiveTasks("all").filter(
+        (t) => !t.isLater && t.dueDate && t.dueDate > tomStr && !selectedIds.has(String(t.id))
+      );
+
       slot.innerHTML = `
         <div class="tomorrow_plan_card">
-          <h4>🎯 ${escapeHTML(plan.keystoneTitle || "Keystone Goal")}</h4>
-          ${plan.microStarter ? `<p>${escapeHTML(plan.microStarter)}</p>` : ""}
-          ${committed
-            ? `<div class="tomorrow_committed_banner">✓ Locked in for ${tomStr}</div>`
-            : `<button type="button" class="today_ai_btn primary" id="btn_lock_tomorrow_blueprint">Lock In Tomorrow</button>`}
+          ${items.length === 0
+            ? `<p class="field_hint">No tasks are due today, tomorrow, or in backlog. Choose a future task below if you want to move it to ${tomStr}.</p>`
+            : `
+              <p class="field_hint">Review tasks and date changes before locking in ${tomStr}.</p>
+              <div class="tomorrow_review_list">
+                ${items.map((item) => {
+                  const currentTask = this.store.getTaskById(item.taskId);
+                  const oldDate = currentTask ? (currentTask.isLater ? "Backlog" : (currentTask.dueDate || "Unscheduled")) : (item.oldIsLater ? "Backlog" : (item.oldDueDate || "Unscheduled"));
+                  const unchanged = currentTask ? (!currentTask.isLater && currentTask.dueDate === tomStr) : (!item.oldIsLater && item.oldDueDate === tomStr);
+                  return `
+                    <label class="tomorrow_review_row">
+                      <input type="checkbox" data-tomorrow-check="${escapeHTML(String(item.taskId))}" ${item.selected ? "checked" : ""}>
+                      <span class="tomorrow_review_title">${escapeHTML(item.title)}</span>
+                      <span class="tomorrow_date_badge ${unchanged ? "unchanged" : "moved"}">
+                        ${unchanged ? `Already ${tomStr}` : `${escapeHTML(oldDate)} → ${tomStr}`}
+                      </span>
+                    </label>
+                  `;
+                }).join("")}
+              </div>
+            `}
+          ${laterTasks.length > 0 ? `
+            <div class="tomorrow_pull_later_row">
+              <label for="tomorrow_pull_later_select" class="visually-hidden">Pull a later task to tomorrow</label>
+              <select id="tomorrow_pull_later_select" class="field_select">
+                <option value="">Pull a later task to tomorrow…</option>
+                ${laterTasks.map((t) => `<option value="${escapeHTML(String(t.id))}">${escapeHTML(t.title)} (due ${escapeHTML(t.dueDate)})</option>`).join("")}
+              </select>
+              <button type="button" id="btn_tomorrow_pull_later" class="today_ai_btn secondary">Include</button>
+            </div>
+          ` : ""}
+          <button type="button" class="today_ai_btn primary" id="btn_lock_tomorrow_blueprint">Lock In Tomorrow</button>
         </div>
       `;
+
+      slot.querySelectorAll("input[data-tomorrow-check]").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          const id = cb.getAttribute("data-tomorrow-check");
+          const target = items.find((i) => String(i.taskId) === String(id));
+          if (target) target.selected = cb.checked;
+        });
+      });
+
+      document.getElementById("btn_tomorrow_pull_later")?.addEventListener("click", () => {
+        const sel = document.getElementById("tomorrow_pull_later_select");
+        const task = sel && sel.value ? this.store.getTaskById(sel.value) : null;
+        if (!task) return;
+        items.push({
+          taskId: task.id,
+          title: task.title,
+          priority: task.priority || "Medium",
+          category: task.category || "Inbox",
+          oldDueDate: task.dueDate || "",
+          oldIsLater: Boolean(task.isLater),
+          estimatedDuration: task.estimatedDuration || 25,
+          selected: true
+        });
+        plan.items = items;
+        this.tomorrowPlanDraft = plan;
+        this.renderTomorrowBlueprintDetails(slot, plan);
+      });
+
       document.getElementById("btn_lock_tomorrow_blueprint")?.addEventListener("click", () => {
-        const updates = [];
-        if (plan.keystoneTaskId && this.store.getTaskById(plan.keystoneTaskId)) {
-          updates.push({ id: plan.keystoneTaskId, data: { dueDate: tomStr, isLater: false } });
+        const selected = items.filter((i) => i.selected && this.store.getTaskById(i.taskId));
+        if (selected.length === 0) {
+          this.showToast("Select at least 1 task to lock in tomorrow", "info");
+          return;
         }
-        (plan.supportingTasks || []).forEach((s) => {
-          if (s.taskId && this.store.getTaskById(s.taskId)) {
-            updates.push({ id: s.taskId, data: { dueDate: tomStr, isLater: false } });
+        const updates = [];
+        selected.forEach((item) => {
+          const live = this.store.getTaskById(item.taskId);
+          if (live && (live.isLater || live.dueDate !== tomStr)) {
+            updates.push({ id: live.id, data: { dueDate: tomStr, isLater: false } });
           }
         });
         if (updates.length > 0) this.store.updateTasksBatch(updates);
-        const locked = { ...plan, targetDate: tomStr, committed: true, dismissed: false, microStarterDone: false };
+        const primary = selected[0];
+        const locked = {
+          ...plan,
+          keystoneTaskId: primary.taskId,
+          keystoneTitle: primary.title,
+          keystonePriority: primary.priority || "Medium",
+          keystoneCategory: primary.category || "Inbox",
+          supportingTasks: selected.slice(1),
+          items: selected,
+          targetDate: tomStr,
+          committed: true,
+          dismissed: false,
+          microStarterDone: false
+        };
         this.saveTomorrowPlan(locked);
         this.tomorrowPlanDraft = locked;
         this.eveningPlanningStreak += 1;
@@ -7031,9 +7450,31 @@ document.addEventListener("DOMContentLoaded", async function () {
         return;
       }
       if (!this.geminiApiKey) {
-        slot.innerHTML = `<div class="task_ai_breakdown_deck"><p>Add a Gemini API key in Settings under Voice and AI to use task breakdowns.</p></div>`;
+        slot.innerHTML = `<div class="task_ai_breakdown_deck"><p>Add an optional Gemini API key in Settings under Optional Gemini AI to use AI breakdowns, or add steps manually above.</p></div>`;
         return;
       }
+      slot.innerHTML = `
+        <div class="task_ai_breakdown_deck">
+          <p class="field_hint">Send this task's title and notes to Google Gemini to suggest 3 to 5 action steps?</p>
+          <div class="task_ai_actions_row">
+            <button type="button" class="today_ai_btn primary" data-bd="run">Generate Steps</button>
+            <button type="button" class="today_ai_btn secondary" data-bd="close">Cancel</button>
+          </div>
+        </div>
+      `;
+      slot.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-bd]");
+        if (!btn) return;
+        e.stopPropagation();
+        if (btn.getAttribute("data-bd") === "run") {
+          void this.runAIBreakdownRequest(task, card, slot);
+        } else {
+          slot.innerHTML = "";
+        }
+      }, { once: true });
+    }
+
+    async runAIBreakdownRequest(task, card, slot) {
       slot.innerHTML = `<div class="task_ai_breakdown_deck"><p>Generating action steps...</p></div>`;
       try {
         const { firstMicroStep, subtasks: subs } = await this.generateTaskBreakdown(task);
@@ -7062,10 +7503,10 @@ document.addEventListener("DOMContentLoaded", async function () {
           <p>${escapeHTML(err.message || "Could not generate breakdown.")}</p>
           <button type="button" class="today_ai_btn secondary" data-bd="retry">Try again</button>
         </div>`;
-        slot.querySelector('[data-bd="retry"]').addEventListener("click", (event) => {
+        slot.querySelector('[data-bd="retry"]')?.addEventListener("click", (event) => {
           event.stopPropagation();
           slot.replaceChildren();
-          void this.openAIBreakdownDrawer(task, card);
+          void this.runAIBreakdownRequest(task, card, slot);
         }, { once: true });
       }
     }
@@ -7108,7 +7549,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       const box = document.getElementById("habit_ai_coach_results");
       if (!box) return;
       if (!this.geminiApiKey) {
-        box.innerHTML = `<div class="ai_coach_placeholder"><p>Add a Gemini API key in Settings under Voice and AI to use Habit Coach.</p></div>`;
+        box.innerHTML = `<div class="ai_coach_placeholder"><p>Add a Gemini API key in Settings under Optional Gemini AI to use Habit Coach.</p></div>`;
         return;
       }
       if (this.store.habits.length === 0) {

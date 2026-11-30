@@ -95,7 +95,7 @@
           <span id="streak_count" class="tabular_num">0</span>
         </button>
 
-        <button type="button" id="header_gemini_live_btn" class="icon_btn" aria-label="Voice Companion" title="Voice Companion">
+        <button type="button" id="header_gemini_live_btn" class="icon_btn" aria-label="Voice Companion" title="Voice Companion" hidden>
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
         </button>
 
@@ -201,13 +201,14 @@
         <article id="welcome_nudge_banner" class="welcome_inline_card" hidden>
           <div class="welcome_inline_head">
             <div>
-              <span class="kicker">Private &amp; Offline-First</span>
-              <h2>Welcome to Aurora</h2>
+              <span class="kicker">Private &amp; Local-First</span>
+              <h2>Start with one task</h2>
+              <p class="welcome_inline_copy">Add a task above, break it into steps, and run a focus block. Your data stays in this browser.</p>
             </div>
             <button type="button" id="welcome_dismiss_btn" class="icon_btn icon_btn_sm" aria-label="Dismiss welcome card">✕</button>
           </div>
           <div class="welcome_inline_actions">
-            <button type="button" id="welcome_start_quiz_btn" class="btn btn_xs btn_ghost">Or Tune Productivity DNA</button>
+            <button type="button" id="welcome_add_first_task_btn" class="btn btn_sm btn_primary">Add your first task</button>
           </div>
         </article>
 
@@ -1236,6 +1237,24 @@
       <button type="submit" id="confirm_ok_btn" class="btn btn_primary">Confirm</button>
     </div>
   </form>
+</dialog>
+
+<!-- 7. BACKUP RESTORE CONFIRMATION DIALOG -->
+<dialog id="restore_confirm_dialog" class="aurora_dialog center_dialog compact_dialog" closedby="any" aria-labelledby="restore_dialog_title">
+  <div class="dialog_form">
+    <div class="dialog_header">
+      <h2 id="restore_dialog_title">Replace Local Data with Backup?</h2>
+    </div>
+    <p id="restore_dialog_message" class="dialog_message">This profile already contains planner data. Restoring replaces all current tasks, routines, habits, journal entries, and preferences.</p>
+    <div id="restore_comparison_box" class="restore_comparison_box"></div>
+    <div class="restore_dialog_actions">
+      <button type="button" id="restore_download_first_btn" class="btn btn_secondary btn_block">Download current backup first</button>
+    </div>
+    <div class="dialog_footer">
+      <button type="button" id="restore_cancel_btn" class="btn btn_secondary">Cancel</button>
+      <button type="button" id="restore_confirm_btn" class="btn btn_danger">Replace and Restore</button>
+    </div>
+  </div>
 </dialog>
 
 <!-- CENTRALIZED ACCESSIBLE LIVE REGIONS -->

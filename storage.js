@@ -20,6 +20,16 @@
   const SYNC_CHANNEL_NAME = "aurora_sync";
   const STORAGE_KEY_API_KEY = "aurora_gemini_api_key";
   const STORAGE_KEY_MODELS = "aurora_gemini_models";
+  const BACKUP_APP_ID = "aurora-companion";
+  const BACKUP_SCHEMA_VERSION = 1;
+  const BACKUP_STORES = ["tasks", "routines", "habits", "journal", "preferences"];
+  const FORBIDDEN_BACKUP_PREF_KEYS = new Set([
+    STORAGE_KEY_API_KEY,
+    STORAGE_KEY_MODELS,
+    "aurora_timer_state",
+    "aurora_timer_completions",
+    "aurora_pending_captures"
+  ]);
 
   const TAB_ID = `ctx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -233,6 +243,64 @@
       }
       tx.oncomplete = () => resolve(record);
       tx.onabort = () => reject(tx.error || new Error("Task creation aborted"));
+    });
+  }
+
+  /**
+   * Atomically mark a recurring task completed and create its next occurrence
+   * in a single IndexedDB transaction across `tasks` and `preferences`.
+   */
+  async function completeRecurringTaskTransaction(completedTask, nextTaskDraft, minimumId = 1) {
+    const db = await openDB();
+    const completedRecord = prepareRecord("tasks", completedTask);
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(["tasks", "preferences"], "readwrite");
+      const tasks = tx.objectStore("tasks");
+      const preferences = tx.objectStore("preferences");
+      let spawnedRecord = null;
+
+      tasks.put(completedRecord);
+      const req = preferences.get("next_id");
+      req.onsuccess = () => {
+        const nextId = Math.max(Number(minimumId) || 1, Number(req.result?.value) || 1);
+        spawnedRecord = prepareRecord("tasks", { ...nextTaskDraft, id: nextId });
+        tasks.add(spawnedRecord);
+        preferences.put({ key: "next_id", value: nextId + 1 });
+      };
+
+      tx.oncomplete = () => resolve({ completedRecord, spawnedRecord });
+      tx.onerror = (e) => reject(e.target.error || tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Recurring completion transaction aborted"));
+    });
+  }
+
+  /**
+   * Atomically restore a recurring task to active state and delete the
+   * auto-created next occurrence (if still uncompleted) in one transaction.
+   */
+  async function undoRecurringCompletionTransaction(restoredTask, spawnedTaskId) {
+    const db = await openDB();
+    const restoredRecord = prepareRecord("tasks", restoredTask);
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("tasks", "readwrite");
+      const tasks = tx.objectStore("tasks");
+      let deletedSpawned = false;
+
+      tasks.put(restoredRecord);
+      if (spawnedTaskId !== null && spawnedTaskId !== undefined && spawnedTaskId !== "") {
+        const getReq = tasks.get(spawnedTaskId);
+        getReq.onsuccess = () => {
+          const spawned = getReq.result;
+          if (spawned && !spawned.completed) {
+            tasks.delete(spawnedTaskId);
+            deletedSpawned = true;
+          }
+        };
+      }
+
+      tx.oncomplete = () => resolve({ restoredRecord, deletedSpawned });
+      tx.onerror = (e) => reject(e.target.error || tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Undo recurring completion aborted"));
     });
   }
 
@@ -1011,6 +1079,229 @@
     };
   }
 
+  function stripTransientTaskFields(task) {
+    if (!task || typeof task !== "object") return task;
+    const { _searchText, _createdAtMs, ...clean } = task;
+    return clean;
+  }
+
+  /**
+   * Export a consistent versioned snapshot of all user planner stores.
+   * Excludes Gemini API keys and transient background timer/capture state.
+   */
+  async function exportBackup() {
+    const db = await openDB();
+    const raw = await new Promise((resolve, reject) => {
+      const tx = db.transaction(BACKUP_STORES, "readonly");
+      const out = {};
+      BACKUP_STORES.forEach((storeName) => {
+        const req = tx.objectStore(storeName).getAll();
+        req.onsuccess = (e) => {
+          out[storeName] = e.target.result || [];
+        };
+        req.onerror = (e) => reject(e.target.error);
+      });
+      tx.oncomplete = () => resolve(out);
+      tx.onerror = (e) => reject(e.target.error || tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Backup export aborted"));
+    });
+
+    const tasks = raw.tasks.map((t) => normalizeTask(stripTransientTaskFields(t)));
+    const routines = raw.routines.slice();
+    const habits = raw.habits.slice();
+    const journal = raw.journal.slice();
+    const preferences = raw.preferences.filter(
+      (row) => row && typeof row.key === "string" && !FORBIDDEN_BACKUP_PREF_KEYS.has(row.key)
+    );
+
+    const userTaskCount = tasks.filter((t) => t && t.id !== "general_focus").length;
+
+    return {
+      app: BACKUP_APP_ID,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      counts: {
+        tasks: userTaskCount,
+        totalTasks: tasks.length,
+        routines: routines.length,
+        habits: habits.length,
+        journal: journal.length,
+        preferences: preferences.length
+      },
+      data: {
+        tasks,
+        routines,
+        habits,
+        journal,
+        preferences
+      }
+    };
+  }
+
+  /**
+   * Validate a parsed backup object before touching IndexedDB.
+   */
+  function validateBackup(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { valid: false, error: "Backup file must contain a JSON object." };
+    }
+    if (raw.app !== BACKUP_APP_ID) {
+      return { valid: false, error: "This file is not an Aurora Companion backup." };
+    }
+    if (raw.schemaVersion !== BACKUP_SCHEMA_VERSION) {
+      return { valid: false, error: `Unsupported backup version (${String(raw.schemaVersion)}).` };
+    }
+    if (!raw.data || typeof raw.data !== "object" || Array.isArray(raw.data)) {
+      return { valid: false, error: "Backup file is missing the data payload." };
+    }
+
+    for (let i = 0; i < BACKUP_STORES.length; i++) {
+      const storeName = BACKUP_STORES[i];
+      if (!Array.isArray(raw.data[storeName])) {
+        return { valid: false, error: `Backup file is missing a valid "${storeName}" list.` };
+      }
+    }
+
+    const seenTaskIds = new Set();
+    const tasks = [];
+    let maxNumericTaskId = 0;
+    for (let i = 0; i < raw.data.tasks.length; i++) {
+      const item = raw.data.tasks[i];
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return { valid: false, error: `Invalid task entry at index ${i}.` };
+      }
+      if (item.id === undefined || item.id === null || item.id === "") {
+        return { valid: false, error: `Task at index ${i} is missing an id.` };
+      }
+      if (item.id !== "general_focus" && typeof item.title !== "string") {
+        return { valid: false, error: `Task "${String(item.id)}" is missing a valid title.` };
+      }
+      const key = String(item.id);
+      if (seenTaskIds.has(key)) {
+        return { valid: false, error: `Duplicate task id "${key}" in backup.` };
+      }
+      seenTaskIds.add(key);
+      if (item.id !== "general_focus") {
+        const numId = Number(item.id);
+        if (Number.isFinite(numId) && numId > maxNumericTaskId) maxNumericTaskId = numId;
+      }
+      tasks.push(normalizeTask(stripTransientTaskFields(item)));
+    }
+
+    const seenRoutineIds = new Set();
+    const routines = [];
+    for (let i = 0; i < raw.data.routines.length; i++) {
+      const item = raw.data.routines[i];
+      if (!item || typeof item !== "object" || Array.isArray(item) || item.id === undefined || item.id === null || item.id === "") {
+        return { valid: false, error: `Invalid routine entry at index ${i}.` };
+      }
+      const key = String(item.id);
+      if (seenRoutineIds.has(key)) {
+        return { valid: false, error: `Duplicate routine id "${key}" in backup.` };
+      }
+      seenRoutineIds.add(key);
+      routines.push({ ...item });
+    }
+
+    const seenHabitIds = new Set();
+    const habits = [];
+    for (let i = 0; i < raw.data.habits.length; i++) {
+      const item = raw.data.habits[i];
+      if (!item || typeof item !== "object" || Array.isArray(item) || item.id === undefined || item.id === null || item.id === "") {
+        return { valid: false, error: `Invalid habit entry at index ${i}.` };
+      }
+      const key = String(item.id);
+      if (seenHabitIds.has(key)) {
+        return { valid: false, error: `Duplicate habit id "${key}" in backup.` };
+      }
+      seenHabitIds.add(key);
+      habits.push({ ...item });
+    }
+
+    const seenJournalDates = new Set();
+    const journal = [];
+    for (let i = 0; i < raw.data.journal.length; i++) {
+      const item = raw.data.journal[i];
+      if (!item || typeof item !== "object" || Array.isArray(item) || typeof item.dateStr !== "string" || !item.dateStr.trim()) {
+        return { valid: false, error: `Invalid journal entry at index ${i}.` };
+      }
+      if (seenJournalDates.has(item.dateStr)) {
+        return { valid: false, error: `Duplicate journal entry "${item.dateStr}" in backup.` };
+      }
+      seenJournalDates.add(item.dateStr);
+      journal.push({ ...item });
+    }
+
+    const prefMap = new Map();
+    for (let i = 0; i < raw.data.preferences.length; i++) {
+      const item = raw.data.preferences[i];
+      if (!item || typeof item !== "object" || Array.isArray(item) || typeof item.key !== "string" || !item.key.trim()) {
+        return { valid: false, error: `Invalid preference entry at index ${i}.` };
+      }
+      if (FORBIDDEN_BACKUP_PREF_KEYS.has(item.key)) continue;
+      prefMap.set(item.key, { key: item.key, value: item.value });
+    }
+
+    const existingNextId = Number(prefMap.get("next_id")?.value) || 1;
+    const safeNextId = Math.max(existingNextId, maxNumericTaskId + 1, 1);
+    prefMap.set("next_id", { key: "next_id", value: safeNextId });
+    const preferences = Array.from(prefMap.values());
+
+    const userTaskCount = tasks.filter((t) => t.id !== "general_focus").length;
+    return {
+      valid: true,
+      summary: {
+        exportedAt: typeof raw.exportedAt === "string" ? raw.exportedAt : null,
+        tasks: userTaskCount,
+        totalTasks: tasks.length,
+        routines: routines.length,
+        habits: habits.length,
+        journal: journal.length,
+        preferences: preferences.length
+      },
+      normalizedData: {
+        tasks,
+        routines,
+        habits,
+        journal,
+        preferences
+      }
+    };
+  }
+
+  /**
+   * Validate and atomically replace all five IndexedDB stores from a backup.
+   * Aborts cleanly on validation or transaction errors so existing data stays intact.
+   */
+  async function restoreBackup(rawBackup) {
+    const validation = validateBackup(rawBackup);
+    if (!validation.valid) {
+      throw new Error(validation.error || "Invalid backup file.");
+    }
+
+    const db = await openDB();
+    const { normalizedData, summary } = validation;
+
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(BACKUP_STORES, "readwrite");
+      for (let i = 0; i < BACKUP_STORES.length; i++) {
+        const storeName = BACKUP_STORES[i];
+        const store = tx.objectStore(storeName);
+        store.clear();
+        const rows = normalizedData[storeName];
+        for (let j = 0; j < rows.length; j++) {
+          store.put(prepareRecord(storeName, rows[j]));
+        }
+      }
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = (e) => reject(e.target.error || tx.error || new Error("Restore transaction failed."));
+      tx.onabort = () => reject(tx.error || new Error("Restore transaction aborted."));
+    });
+
+    broadcastSync("DB_RESET", {});
+    return summary;
+  }
+
   /**
    * Safely close the active IDB handle before deleting the database so the
    * delete request does not stall on an open connection.
@@ -1044,7 +1335,12 @@
     getItem,
     getAllItems,
     insertTask,
+    completeRecurringTaskTransaction,
+    undoRecurringCompletionTransaction,
     recordFocusCompletion,
+    exportBackup,
+    validateBackup,
+    restoreBackup,
     putItem,
     deleteItem,
     commitDayPlan,

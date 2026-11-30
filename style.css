@@ -4951,4 +4951,113 @@
     content-visibility: auto;
     contain-intrinsic-size: auto none auto 96px;
   }
+
+  /* Backup, Restore & Safe Tomorrow Review */
+  .backup_actions_row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .restore_comparison_box {
+    margin-block: var(--sp-2);
+  }
+
+  .restore_compare_grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    gap: var(--sp-2);
+  }
+
+  .restore_compare_col {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: var(--sp-2);
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-2);
+    border: var(--border-w) solid var(--border-subtle);
+    font-size: var(--text-xs);
+    color: var(--ink-2);
+  }
+
+  .restore_compare_col strong {
+    color: var(--ink-1);
+    font-size: var(--text-xs);
+  }
+
+  .restore_dialog_actions {
+    margin-block: var(--sp-2);
+  }
+
+  .tomorrow_review_list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    margin-block: var(--sp-2);
+  }
+
+  .tomorrow_review_row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 0.4rem 0.6rem;
+    border-radius: var(--radius-xs);
+    background-color: var(--surface-2);
+    border: var(--border-w) solid var(--border-subtle);
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+
+  .tomorrow_review_title {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-1);
+    font-weight: 600;
+  }
+
+  .tomorrow_date_badge {
+    font-size: var(--text-2xs);
+    font-weight: 700;
+    padding: 0.125rem 0.45rem;
+    border-radius: var(--radius-pill);
+    flex-shrink: 0;
+  }
+
+  .tomorrow_date_badge.unchanged {
+    background-color: var(--surface-1);
+    color: var(--ink-2);
+  }
+
+  .tomorrow_date_badge.moved {
+    background-color: var(--warn-soft);
+    color: var(--warn);
+  }
+
+  .tomorrow_pull_later_row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-block-end: var(--sp-2);
+  }
+
+  .tomorrow_pull_later_row .field_select {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .welcome_actions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .welcome_pin_tip {
+    font-size: var(--text-xs);
+    color: var(--ink-2);
+    text-align: center;
+  }
 }
