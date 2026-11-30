@@ -3450,71 +3450,7 @@
     cursor: not-allowed;
   }
 
-  /* Heatmap & Coach Split */
-  .consistency_deck_grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--sp-3);
-  }
-
-  @container workspace (min-width: 44rem) {
-    .consistency_deck_grid {
-      grid-template-columns: 18rem minmax(0, 1fr);
-    }
-  }
-
-  .cal_heatmap_grid {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 0.25rem;
-  }
-
-  .cal_th {
-    font-size: var(--text-2xs);
-    font-weight: 700;
-    color: var(--ink-3);
-    text-align: center;
-  }
-
-  .cal_cell {
-    aspect-ratio: 1;
-    border-radius: 0.25rem;
-    display: grid;
-    place-items: center;
-    font-size: var(--text-2xs);
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .cal_cell.empty { visibility: hidden; }
-  .cal_cell.density-0 { background-color: var(--surface-2); color: var(--ink-3); }
-  .cal_cell.density-1 { background-color: color-mix(in oklab, var(--success) 28%, var(--surface-2)); color: var(--ink-1); }
-  .cal_cell.density-2 { background-color: color-mix(in oklab, var(--success) 62%, var(--surface-2)); color: #FFFFFF; }
-  .cal_cell.density-3 { background-color: var(--success); color: #FFFFFF; }
-  .cal_cell.active_today { outline: 2px solid var(--accent); outline-offset: 1px; }
-
-  .heatmap_legend {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: var(--text-2xs);
-    color: var(--ink-3);
-  }
-
-  .shades_swatches {
-    display: flex;
-    gap: 0.2rem;
-  }
-
-  .shade_box {
-    inline-size: 0.625rem;
-    block-size: 0.625rem;
-    border-radius: 2px;
-  }
-  .shade-0 { background-color: var(--surface-2); }
-  .shade-1 { background-color: color-mix(in oklab, var(--success) 30%, var(--surface-2)); }
-  .shade-2 { background-color: color-mix(in oklab, var(--success) 65%, var(--surface-2)); }
-  .shade-3 { background-color: var(--success); }
+  /* Coach & Category Charts */
 
   .ai_coach_results_box {
     padding: var(--sp-3);

@@ -512,39 +512,15 @@
                 <input type="text" id="habit_quick_input" class="field_input" placeholder="Add a habit…" autocomplete="off" required>
               </div>
               <div class="habit_quick_actions">
-                <label for="habit_quick_cat" class="visually-hidden">Habit category</label>
-                <select id="habit_quick_cat" class="field_select">
-                  <option value="Routine">Routine</option>
-                  <option value="Health">Health</option>
-                  <option value="Mind">Mind</option>
-                  <option value="Fitness">Fitness</option>
-                  <option value="Focus">Focus</option>
-                </select>
+                <label for="habit_quick_cat" class="visually-hidden">Habit tag</label>
+                <input type="text" id="habit_quick_cat" class="field_input" placeholder="Tag (optional)" list="habit_category_datalist" autocomplete="off">
+                <datalist id="habit_category_datalist"></datalist>
                 <button type="submit" class="btn btn_sm btn_primary">+ Add</button>
                 <button type="button" id="btn_consistency_add_habit" class="btn btn_sm btn_secondary" aria-label="Custom habit options">Options</button>
               </div>
             </form>
 
           </div>
-
-          <!-- AI Health Advisory Banner -->
-          <article id="habit_ai_advisory_card" class="surface_card advisory_card" hidden>
-            <div class="section_row_head">
-              <span class="advisory_badge">Habit Health Check</span>
-              <button type="button" id="btn_dismiss_ai_advisory" class="icon_btn icon_btn_xs" aria-label="Dismiss advisory">✕</button>
-            </div>
-            <h3 id="ai_advisory_title">Habit Check</h3>
-            <p id="ai_advisory_reason" class="section_sub"></p>
-            <div class="advisory_alt_box">
-              <span class="kicker">Suggested Swap</span>
-              <strong id="ai_advisory_alternative"></strong>
-              <p id="ai_advisory_tip" class="section_sub"></p>
-            </div>
-            <div class="advisory_actions">
-              <button type="button" id="btn_ai_adopt_alternative" class="btn btn_sm btn_primary">Use Swap</button>
-              <button type="button" id="btn_ai_keep_habit" class="btn btn_sm btn_ghost">Keep Original</button>
-            </div>
-          </article>
 
           <!-- Adaptive Weekly Check-in (Compact Cards <520px / Full Table >=520px) -->
           <div class="surface_card consistency_matrix_card">
@@ -621,48 +597,17 @@
 
 
 
-          <!-- Heatmap & AI Habit Coach Split Deck -->
-          <div class="consistency_deck_grid">
-            <div class="surface_card consistency_heatmap_card">
-              <div class="section_row_head">
-                <div>
-                  <h3>Monthly Heatmap</h3>
-                  <span id="heatmap_month_badge" class="date_range_pill">Current Month</span>
-                </div>
-                <div class="week_nav_controls">
-                  <button type="button" id="btn_heatmap_prev_month" class="icon_btn icon_btn_xs" aria-label="Previous month">
-                    <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="15 18 9 12 15 6"/></svg>
-                  </button>
-                  <button type="button" id="btn_heatmap_this_month" class="btn btn_xs btn_secondary">Now</button>
-                  <button type="button" id="btn_heatmap_next_month" class="icon_btn icon_btn_xs" aria-label="Next month">
-                    <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="9 18 15 12 9 6"/></svg>
-                  </button>
-                </div>
+          <!-- Habit Coach -->
+          <div class="surface_card consistency_ai_card">
+            <div class="section_row_head">
+              <div>
+                <h3>Habit Coach</h3>
+                <p class="section_sub">Streak diagnosis &amp; habit stacking advice.</p>
               </div>
-              <div id="chart_heatmap_grid" class="heatmap_box"></div>
-              <div class="heatmap_legend" aria-hidden="true">
-                <span>Less</span>
-                <div class="shades_swatches">
-                  <span class="shade_box shade-0"></span>
-                  <span class="shade_box shade-1"></span>
-                  <span class="shade_box shade-2"></span>
-                  <span class="shade_box shade-3"></span>
-                </div>
-                <span>More</span>
-              </div>
+              <button type="button" id="btn_ai_analyze_habits" class="btn btn_sm btn_primary">Analyze</button>
             </div>
-
-            <div class="surface_card consistency_ai_card">
-              <div class="section_row_head">
-                <div>
-                  <h3>Habit Coach</h3>
-                  <p class="section_sub">Streak diagnosis &amp; habit stacking advice.</p>
-                </div>
-                <button type="button" id="btn_ai_analyze_habits" class="btn btn_sm btn_primary">Analyze</button>
-              </div>
-              <div id="habit_ai_coach_results" class="ai_coach_results_box">
-                <p class="section_sub">Analyze your recorded habits.</p>
-              </div>
+            <div id="habit_ai_coach_results" class="ai_coach_results_box">
+              <p class="section_sub">Analyze your recorded habits.</p>
             </div>
           </div>
 
@@ -983,12 +928,8 @@
         <div class="form_row_2">
           <div class="form_group">
             <label for="task_category" class="field_label">Tag</label>
-            <select id="task_category" class="field_select" required>
-              <option value="Inbox">Inbox</option>
-              <option value="Work">Work</option>
-              <option value="Personal">Personal</option>
-              <option value="Health">Health</option>
-              <option value="Finance">Finance</option>
+            <select id="task_category" class="field_select">
+              <option value="">No tag</option>
               <option value="custom">+ New Tag…</option>
             </select>
           </div>
@@ -1078,13 +1019,9 @@
       </div>
     <div class="form_row_2">
       <div class="form_group">
-        <label for="routine_category" class="field_label">Category</label>
-        <select id="routine_category" class="field_select" required>
-          <option value="Routine" selected>Routine</option>
-          <option value="Work">Work</option>
-          <option value="Health">Health</option>
-          <option value="Personal">Personal</option>
-        </select>
+        <label for="routine_category" class="field_label">Tag</label>
+        <input type="text" id="routine_category" class="field_input" placeholder="Tag (optional)" list="routine_category_datalist" autocomplete="off">
+        <datalist id="routine_category_datalist"></datalist>
       </div>
       <div class="form_group">
         <label for="routine_color" class="field_label">Color</label>
@@ -1120,14 +1057,8 @@
 
     <div class="form_row_2">
       <div class="form_group">
-        <label for="habit_category" class="field_label">Category</label>
-        <select id="habit_category" class="field_select" required>
-          <option value="Routine" selected>Routine</option>
-          <option value="Mind">Mind</option>
-          <option value="Health">Health</option>
-          <option value="Skill">Skill</option>
-          <option value="Work">Work</option>
-        </select>
+        <label for="habit_category" class="field_label">Tag</label>
+        <input type="text" id="habit_category" class="field_input" placeholder="Tag (optional)" list="habit_category_datalist" autocomplete="off">
       </div>
       <div class="form_group">
         <label for="habit_color" class="field_label">Color</label>

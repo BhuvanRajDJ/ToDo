@@ -624,7 +624,7 @@
                     title: { type: "STRING", description: "Title of the task or search query" },
                     taskId: { type: "INTEGER", description: "Optional numeric task ID" },
                     priority: { type: "STRING", enum: ["Low", "Medium", "High"], description: "Priority level" },
-                    category: { type: "STRING", description: "Category: Inbox, Work, Personal, Health, Finance, Routine" },
+                    category: { type: "STRING", description: "Optional user tag" },
                     subtaskTitle: { type: "STRING", description: "Title of subtask to add" },
                     estimatedDuration: { type: "INTEGER", description: "Estimated duration in minutes" }
                   },
@@ -644,7 +644,7 @@
                     },
                     title: { type: "STRING", description: "Habit title or name to find" },
                     habitId: { type: "STRING", description: "Optional habit ID" },
-                    category: { type: "STRING", description: "Category: Routine, Health, Mind, Skill, Work" }
+                    category: { type: "STRING", description: "Optional user tag" }
                   },
                   required: ["action"]
                 }
@@ -701,7 +701,7 @@
                   properties: {
                     title: { type: "STRING", description: "Title of the task" },
                     priority: { type: "STRING", enum: ["Low", "Medium", "High"], description: "Task priority" },
-                    category: { type: "STRING", description: "Category: Inbox, Work, Personal, Health, Finance" }
+                    category: { type: "STRING", description: "Optional user tag" }
                   },
                   required: ["title"]
                 }
@@ -847,7 +847,7 @@
           const title = typeof call.args?.title === "string" ? call.args.title.trim() : "";
           if (!title) throw new Error("Enter a task title.");
           const priority = call.args?.priority || "Medium";
-          const category = call.args?.category || "Inbox";
+          const category = call.args?.category || "";
           const estimatedDuration = parseInt(call.args?.estimatedDuration, 10) || 25;
           const dueDate = call.args?.dueDate || getTodayDateString();
 
@@ -941,7 +941,7 @@
 
         if (action === "create") {
           const title = (call.args?.title || "New Habit").trim();
-          const category = call.args?.category?.trim() || "Routine";
+          const category = call.args?.category?.trim() || "";
           const habit = store.addHabit(title, category, "indigo");
           if (!habit) throw new Error("Could not create the habit.");
           appendTranscript("system", `Created habit: "${title}" (${category}).`);

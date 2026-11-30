@@ -498,7 +498,7 @@
         general.onsuccess = () => record(general.result || {
           id: "general_focus",
           title: "General Focus",
-          category: "Inbox",
+          category: "",
           completed: false,
           createdAt: event.completedAt
         });

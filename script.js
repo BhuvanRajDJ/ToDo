@@ -167,7 +167,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     });
   }
 
-  const DEFAULT_CATEGORIES = ["Inbox", "Work", "Personal", "Health", "Finance"];
+  const DEFAULT_CATEGORIES = [];
   const BUY_ME_A_COFFEE_URL = ""; // Set to the creator's public support page when available.
 
   const CONFIG_CAPTURE_NEW_GOAL = {
@@ -176,7 +176,6 @@ document.addEventListener("DOMContentLoaded", async function () {
       { value: "Medium", label: "Steady Momentum" },
       { value: "High", label: "Keystone Priority" }
     ],
-    categories: [...DEFAULT_CATEGORIES],
     durations: [
       { value: "15", label: "15 mins (Micro-Flow)" },
       { value: "25", label: "25 mins (Pomodoro)" },
@@ -193,7 +192,6 @@ document.addEventListener("DOMContentLoaded", async function () {
   };
 
   const CONFIG_SCHEDULE_ROUTINE = {
-    categories: ["Routine", "Work", "Health", "Personal"],
     colors: [
       { value: "indigo", label: "Aurora Indigo" },
       { value: "emerald", label: "Pine Emerald" },
@@ -203,7 +201,6 @@ document.addEventListener("DOMContentLoaded", async function () {
   };
 
   const CONFIG_CREATE_HABIT = {
-    categories: ["Routine", "Mind", "Health", "Skill", "Work", "Fitness", "Focus"],
     colors: [
       { value: "indigo", label: "Aurora Indigo" },
       { value: "emerald", label: "Pine Emerald" },
@@ -457,7 +454,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.tasks.push(t);
         this.taskMap.set(String(t.id), t);
         if (t.id !== "general_focus") {
-          this._incCategory(t.category || "Inbox", 1);
+          this._incCategory(t.category, 1);
           const numId = Number(t.id);
           if (Number.isFinite(numId) && numId > maxNumericId) maxNumericId = numId;
         }
@@ -514,7 +511,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       const normalized = Storage.normalizeTask({
         ...task,
         priority: task.priority && ["High", "Medium", "Low"].includes(task.priority) ? task.priority : "Medium",
-        category: task.category || "Inbox",
+        category: String(task.category || "").trim(),
         title: task.title || "",
         description: task.description || "",
         subtasks: Array.isArray(task.subtasks) ? task.subtasks : [],
@@ -534,7 +531,8 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     _incCategory(cat, delta) {
-      const key = cat || "Inbox";
+      const key = String(cat || "").trim();
+      if (!key) return false;
       const prev = this.categoryCounts.get(key) || 0;
       const next = Math.max(0, prev + delta);
       const structureChanged = (prev === 0 && next > 0) || (prev > 0 && next === 0);
@@ -698,7 +696,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         url: sanitizeUrl(data.url || ""),
         dueDate: data.dueDate || getLocalDateString(),
         priority: data.priority || "Medium",
-        category: data.category || "Inbox",
+        category: String(data.category || "").trim(),
         isLater: Boolean(data.isLater),
         subtasks: Array.isArray(data.subtasks) ? data.subtasks : [],
         completed: Boolean(data.completed),
@@ -1203,7 +1201,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         title: String(data.title || "").trim(),
         startTime: data.startTime,
         endTime: data.endTime,
-        category: data.category || "Routine",
+        category: String(data.category || "").trim(),
         color: data.color || "indigo",
         icon: String(data.icon || "").trim(),
         days: Array.isArray(data.days) && data.days.length ? data.days : ["Mon", "Tue", "Wed", "Thu", "Fri"]
@@ -1227,7 +1225,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         title: String(data.title || "").trim(),
         startTime: data.startTime,
         endTime: data.endTime,
-        category: data.category || "Routine",
+        category: String(data.category || "").trim(),
         color: data.color || "indigo",
         icon: String(data.icon || "").trim(),
         days: Array.isArray(data.days) && data.days.length ? data.days : ["Mon", "Tue", "Wed", "Thu", "Fri"]
@@ -1282,13 +1280,13 @@ document.addEventListener("DOMContentLoaded", async function () {
     // -----------------------------------------------------------------------
     // Habits & Streaks (with 1 Weekly Grace Shield + Minimal Boot Writes)
     // -----------------------------------------------------------------------
-    addHabit(title, category = "Routine", color = "indigo") {
+    addHabit(title, category = "", color = "indigo") {
       const clean = String(title || "").trim();
       if (!clean) return null;
       const habit = {
         id: `hab_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         title: clean,
-        category,
+        category: String(category || "").trim(),
         color,
         streak: 0,
         maxStreak: 0,
@@ -1312,7 +1310,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       const updated = {
         ...this.habits[idx],
         title: String(data.title || "").trim(),
-        category: data.category || "Routine",
+        category: String(data.category || "").trim(),
         color: data.color || "indigo"
       };
       this.habits[idx] = updated;
@@ -1788,7 +1786,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           id: "general_focus",
           title: "General Focus",
           description: "Accumulated unlinked focus sessions",
-          category: "Inbox",
+          category: "",
           completed: false,
           focusSessions: [],
           createdAt: new Date().toISOString()
@@ -1997,12 +1995,10 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.journalAutosaveTimeout = null;
 
       this.habitWeekOffset = 0;
-      this.habitHeatmapMonthOffset = 0;
 
       this.geminiApiKey = "";
       this.cachedGeminiModels = null;
       this.geminiModelCooldowns = new Map();
-      this.pendingUnhealthyHabit = null;
       this.todayAIPlan = null;
       this.todayAITaskOrder = null;
       this.focusAITab = "today";
@@ -2020,7 +2016,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.quickAddState = {
         dateMode: "today",
         priority: "Medium",
-        category: "Inbox",
+        category: "",
         attachedTab: null
       };
 
@@ -2054,6 +2050,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.bindUserInteractions();
       this.populateCreationFormsFromConfigs();
       this.populateCategoryDropdowns();
+      this.populateHabitAndRoutineDatalists();
       this.updateThemeClasses();
       this.updateCircadianPhase();
       this.updateSidebarClass();
@@ -2154,7 +2151,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           url: cap.url || "",
           dueDate: todayStr,
           priority: "Medium",
-          category: "Inbox"
+          category: ""
         }, { silent: true });
         if (created && cap.id) consumedIds.push(cap.id);
       }
@@ -2454,6 +2451,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       });
 
       this.store.subscribe("routinesUpdated", () => {
+        this.populateHabitAndRoutineDatalists();
         if (this.store.currentView === "today") {
           this.renderTodayCircadianBlocks();
         } else if (this.store.currentView === "plan" && this.store.planMode === "routine") {
@@ -2462,6 +2460,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       });
 
       this.store.subscribe("habitsUpdated", () => {
+        this.populateHabitAndRoutineDatalists();
         this.updateGlobalStreakBadge();
         if (this.store.currentView === "today") {
           this.renderTodayHabitStrip();
@@ -3170,7 +3169,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       const dateMode = parsed.dateMode || this.quickAddState.dateMode || "today";
       const priority = parsed.priority || this.quickAddState.priority || "Medium";
-      const category = parsed.category || this.quickAddState.category || "Inbox";
+      const category = parsed.category || this.quickAddState.category || "";
 
       let dueDate = getLocalDateString();
       let isLater = false;
@@ -3346,7 +3345,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
         // Custom category tag creation via native #confirm_dialog
         const catSelect = document.getElementById("task_category");
-        let prevCat = "Inbox";
+        let prevCat = "";
         if (catSelect) {
           catSelect.addEventListener("focus", () => {
             if (catSelect.value !== "custom") prevCat = catSelect.value;
@@ -3825,11 +3824,30 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       const taskCatSelect = document.getElementById("task_category");
       if (taskCatSelect) {
-        const prev = taskCatSelect.value || "Inbox";
+        const prev = taskCatSelect.value || "";
         taskCatSelect.innerHTML =
+          `<option value="">No tag</option>` +
           cats.map((c) => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join("") +
           `<option value="custom">+ Create Tag...</option>`;
-        taskCatSelect.value = cats.includes(prev) ? prev : "Inbox";
+        taskCatSelect.value = cats.includes(prev) ? prev : "";
+      }
+    }
+
+    populateHabitAndRoutineDatalists() {
+      const habitList = document.getElementById("habit_category_datalist");
+      if (habitList) {
+        const habitCats = Array.from(new Set(
+          this.store.habits.map((h) => String(h.category || "").trim()).filter(Boolean)
+        ));
+        habitList.innerHTML = habitCats.map((c) => `<option value="${escapeHTML(c)}"></option>`).join("");
+      }
+
+      const routineList = document.getElementById("routine_category_datalist");
+      if (routineList) {
+        const routineCats = Array.from(new Set(
+          this.store.routines.map((r) => String(r.category || "").trim()).filter(Boolean)
+        ));
+        routineList.innerHTML = routineCats.map((c) => `<option value="${escapeHTML(c)}"></option>`).join("");
       }
     }
 
@@ -3847,9 +3865,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       fill("task_priority", CONFIG_CAPTURE_NEW_GOAL.priorities);
       fill("task_duration", CONFIG_CAPTURE_NEW_GOAL.durations);
       fill("task_recurring", CONFIG_CAPTURE_NEW_GOAL.recurrences);
-      fill("routine_category", CONFIG_SCHEDULE_ROUTINE.categories);
       fill("routine_color", CONFIG_SCHEDULE_ROUTINE.colors);
-      fill("habit_category", CONFIG_CREATE_HABIT.categories);
       fill("habit_color", CONFIG_CREATE_HABIT.colors);
 
     }
@@ -4010,7 +4026,7 @@ document.addEventListener("DOMContentLoaded", async function () {
               <div class="nudge_text">
                 <span class="nudge_kicker">NEXT UP · KEYSTONE FOCUS</span>
                 <h3>${escapeHTML(keystone.title)}</h3>
-                <p>${keystone.description ? escapeHTML(keystone.description) : `${keystone.estimatedDuration || 25}m · ${escapeHTML(keystone.category)}`}</p>
+                <p>${keystone.description ? escapeHTML(keystone.description) : [ `${keystone.estimatedDuration || 25}m`, keystone.category ? escapeHTML(keystone.category) : "" ].filter(Boolean).join(" · ")}</p>
               </div>
               <button type="button" class="nudge_focus_btn" data-nudge="start-keystone" data-task-id="${escapeHTML(String(keystone.id))}">
                 Start ${keystone.estimatedDuration || 25}m Focus
@@ -4637,7 +4653,7 @@ document.addEventListener("DOMContentLoaded", async function () {
               </div>
               <div class="card_meta_row">
                 <span class="meta_item priority_badge priority-${priority}">${priLabel}</span>
-                <span class="meta_item category_badge">${escapeHTML(task.category || "Inbox")}</span>
+                ${task.category ? `<span class="meta_item category_badge">${escapeHTML(task.category)}</span>` : ""}
                 ${statusBadge}
                 ${urlBadge}
                 <span class="meta_item duration_badge">${task.estimatedDuration || 25}m</span>
@@ -4934,7 +4950,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           throw new Error("One of the selected changes is now in the past.");
         }
         const blocks = validated.blocks.map((block) => ({
-          ...block, id: crypto.randomUUID(), date: draft.date, days: [draft.context.weekday], category: "Routine", color: "indigo", icon: ""
+          ...block, id: crypto.randomUUID(), date: draft.date, days: [draft.context.weekday], category: "", color: "indigo", icon: ""
         }));
         const changes = blocks.map((block) => ({ before: null, after: block }));
         for (const edit of edits) {
@@ -5083,7 +5099,7 @@ document.addEventListener("DOMContentLoaded", async function () {
               </div>
               <div class="agenda_timeline_meta">
                 <span class="agenda_time_badge">${escapeHTML(rout.startTime)} – ${escapeHTML(rout.endTime)}</span>
-                <span class="agenda_category_badge">${escapeHTML(rout.category || "Routine")}</span>
+                ${rout.category ? `<span class="agenda_category_badge">${escapeHTML(rout.category)}</span>` : ""}
                 <span class="agenda_duration_badge">${durationMin}m</span>
               </div>
               ${activeHtml}
@@ -5137,7 +5153,7 @@ document.addEventListener("DOMContentLoaded", async function () {
                     <span class="routine_block_time_span">${firstHour ? `${escapeHTML(rout.startTime)} – ${escapeHTML(rout.endTime)}` : "Continues"}</span>
                   </div>
                 </td>
-                <td class="routine_category_col"><span class="category_badge">${escapeHTML(rout.category || "Routine")}</span></td>
+                <td class="routine_category_col">${rout.category ? `<span class="category_badge">${escapeHTML(rout.category)}</span>` : ""}</td>
                 <td class="routine_duration_col">${durationMin}m</td>
                 <td class="routine_action_col">${firstHour ? `<button type="button" class="agenda_block_btn edit" data-action="edit-routine" data-id="${escapeHTML(rout.id)}">Edit</button> <button type="button" class="routine_block_delete_btn" data-action="delete-routine" data-id="${escapeHTML(rout.id)}" aria-label="Delete block">✕</button>` : ""}</td>
               </tr>
@@ -5190,28 +5206,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       bindOnce("btn_habit_prev_week", () => { this.habitWeekOffset -= 1; this.renderConsistencyUI(); });
       bindOnce("btn_habit_this_week", () => { this.habitWeekOffset = 0; this.renderConsistencyUI(); });
       bindOnce("btn_habit_next_week", () => { this.habitWeekOffset += 1; this.renderConsistencyUI(); });
-      bindOnce("btn_heatmap_prev_month", () => { this.habitHeatmapMonthOffset -= 1; this.renderMonthlyHeatmapSVG(); });
-      bindOnce("btn_heatmap_this_month", () => { this.habitHeatmapMonthOffset = 0; this.renderMonthlyHeatmapSVG(); });
-      bindOnce("btn_heatmap_next_month", () => { this.habitHeatmapMonthOffset += 1; this.renderMonthlyHeatmapSVG(); });
       bindOnce("btn_consistency_add_habit", () => this.openHabitSheet());
       bindOnce("btn_ai_analyze_habits", () => this.analyzeHabitsWithAI());
-
-      const advisoryCard = document.getElementById("habit_ai_advisory_card");
-      bindOnce("btn_dismiss_ai_advisory", () => {
-        if (advisoryCard) advisoryCard.hidden = true;
-        this.pendingUnhealthyHabit = null;
-      });
-      bindOnce("btn_ai_keep_habit", () => {
-        if (advisoryCard) advisoryCard.hidden = true;
-        this.pendingUnhealthyHabit = null;
-      });
-      bindOnce("btn_ai_adopt_alternative", () => {
-        if (!this.pendingUnhealthyHabit) return;
-        const { id, alternativeTitle, category } = this.pendingUnhealthyHabit;
-        this.store.updateHabit(id, { title: alternativeTitle, category: category || "Health", color: "emerald" });
-        if (advisoryCard) advisoryCard.hidden = true;
-        this.pendingUnhealthyHabit = null;
-      });
 
       const quickForm = document.getElementById("habit_quick_add_form");
       if (quickForm && !quickForm.dataset.bound) {
@@ -5219,11 +5215,12 @@ document.addEventListener("DOMContentLoaded", async function () {
         quickForm.addEventListener("submit", (e) => {
           e.preventDefault();
           const input = document.getElementById("habit_quick_input");
-          const catSel = document.getElementById("habit_quick_cat");
+          const catInput = document.getElementById("habit_quick_cat");
           const title = input ? input.value.trim() : "";
           if (!title) return;
-          this.store.addHabit(title, catSel ? catSel.value : "Routine", "indigo");
+          this.store.addHabit(title, catInput ? catInput.value.trim() : "", "indigo");
           if (input) input.value = "";
+          if (catInput) catInput.value = "";
         });
       }
 
@@ -5384,7 +5381,7 @@ document.addEventListener("DOMContentLoaded", async function () {
                           <button type="button" class="habit_delete_btn" data-action="habit-delete" data-id="${escapeHTML(habit.id)}" aria-label="Delete habit">✕</button>
                         </div>
                       </div>
-                      <p>${habit.streak || 0}d streak (best ${habit.maxStreak || 0}d) · ${escapeHTML(habit.category || "Routine")}</p>
+                      <p>${[ `${habit.streak || 0}d streak (best ${habit.maxStreak || 0}d)`, habit.category ? escapeHTML(habit.category) : "" ].filter(Boolean).join(" · ")}</p>
                     </div>
                   </div>
                 </td>
@@ -5418,7 +5415,7 @@ document.addEventListener("DOMContentLoaded", async function () {
                   <div class="habit_compact_title">
                     <div class="habit_compact_info">
                       <h4>${escapeHTML(habit.title)}</h4>
-                      <span class="habit_compact_meta">${habit.streak || 0}d streak · Best ${habit.maxStreak || 0}d · ${escapeHTML(habit.category || "Routine")}</span>
+                      <span class="habit_compact_meta">${[ `${habit.streak || 0}d streak`, `Best ${habit.maxStreak || 0}d`, habit.category ? escapeHTML(habit.category) : "" ].filter(Boolean).join(" · ")}</span>
                     </div>
                   </div>
                   <div class="habit_row_actions">
@@ -5432,48 +5429,6 @@ document.addEventListener("DOMContentLoaded", async function () {
           }).join("");
         }
       }
-
-      this.renderMonthlyHeatmapSVG();
-    }
-
-    renderMonthlyHeatmapSVG() {
-      const container = document.getElementById("chart_heatmap_grid");
-      if (!container) return;
-
-      const today = new Date();
-      const todayISO = getLocalDateString(today);
-      const target = new Date(today.getFullYear(), today.getMonth() + this.habitHeatmapMonthOffset, 1);
-      const year = target.getFullYear();
-      const month = target.getMonth();
-      const daysInMonth = new Date(year, month + 1, 0).getDate();
-      const monthNames = ["January", "February", "March", "April", "May", "Jun", "July", "August", "September", "October", "November", "December"];
-      const badge = document.getElementById("heatmap_month_badge");
-      if (badge) badge.textContent = `${monthNames[month]} ${year}`;
-
-      const habitCount = this.store.habits.length;
-      const firstDow = new Date(year, month, 1).getDay();
-      const leading = firstDow === 0 ? 6 : firstDow - 1;
-
-      const headerHtml = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d) => `<div class="cal_th">${d}</div>`).join("");
-      const emptyHtml = `<div class="cal_cell empty"></div>`.repeat(leading);
-
-      let cellsHtml = "";
-      for (let day = 1; day <= daysInMonth; day++) {
-        const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-        let done = 0;
-        for (let i = 0; i < habitCount; i++) {
-          if (this.store.habits[i].history && this.store.habits[i].history[dateStr] === true) done += 1;
-        }
-        let density = 0;
-        if (habitCount > 0 && done > 0) {
-          const pct = done / habitCount;
-          density = pct >= 0.75 ? 3 : pct >= 0.4 ? 2 : 1;
-        }
-        const isToday = dateStr === todayISO;
-        cellsHtml += `<div class="cal_cell density-${density} ${isToday ? "active_today" : ""}" title="${dateStr}: ${done}/${habitCount}"><span class="cal_day_num">${day}</span></div>`;
-      }
-
-      container.innerHTML = `<div class="cal_heatmap_grid">${headerHtml}${emptyHtml}${cellsHtml}</div>`;
     }
 
     renderConsistencyHistoryUI() {
@@ -5524,7 +5479,7 @@ document.addEventListener("DOMContentLoaded", async function () {
                   <span class="habit_dot bg-${escapeHTML(h.color || "indigo")}"></span>
                   <div class="habit_title_meta">
                     <h4>${escapeHTML(h.title)}</h4>
-                    <span class="category_label">${escapeHTML(h.category || "Routine")}</span>
+                    <span class="category_label">${escapeHTML(h.category || "")}</span>
                   </div>
                 </div>
                 <div class="streak_pills_progress">
@@ -5588,23 +5543,31 @@ document.addEventListener("DOMContentLoaded", async function () {
     renderCategoryConsistencyChart() {
       const wrapper = document.getElementById("chart_category_consistency");
       if (!wrapper) return;
-      const categories = ["Routine", "Mind", "Health", "Skill", "Work"];
-      const countsMap = { Routine: 0, Mind: 0, Health: 0, Skill: 0, Work: 0 };
+      const countsMap = new Map();
       this.store.habits.forEach((h) => {
-        if (countsMap[h.category] !== undefined && h.history) {
-          Object.values(h.history).forEach((v) => { if (v === true) countsMap[h.category] += 1; });
+        const cat = String(h.category || "").trim() || "Untagged";
+        let completions = 0;
+        if (h.history) {
+          Object.values(h.history).forEach((v) => { if (v === true) completions += 1; });
         }
+        countsMap.set(cat, (countsMap.get(cat) || 0) + completions);
       });
-      const counts = categories.map((c) => countsMap[c]);
+      const categories = Array.from(countsMap.keys()).slice(0, 6);
+      if (categories.length === 0) {
+        wrapper.innerHTML = `<div class="empty_state_text">No habit data yet.</div>`;
+        return;
+      }
+      const counts = categories.map((c) => countsMap.get(c) || 0);
       const maxVal = Math.max(...counts, 4);
-      const colors = { Routine: "#f59e0b", Mind: "#10b981", Health: "#f43f5e", Skill: "#a855f7", Work: "#6366f1" };
+      const palette = ["#6366f1", "#10b981", "#f59e0b", "#f43f5e", "#a855f7", "#06b6d4"];
 
       wrapper.innerHTML = `
         <svg viewBox="0 0 210 130" width="100%" height="100%">
           ${categories.map((cat, idx) => {
             const y = 15 + idx * 18;
             const w = Math.max((counts[idx] / maxVal) * 120, 2);
-            return `<text x="42" y="${y + 8}" fill="var(--text-secondary)" font-size="8" text-anchor="end">${cat}</text><rect x="50" y="${y}" width="${w}" height="10" rx="2" fill="${colors[cat]}"/><text x="${56 + w}" y="${y + 8}" fill="var(--text-primary)" font-size="8">${counts[idx]}</text>`;
+            const color = palette[idx % palette.length];
+            return `<text x="42" y="${y + 8}" fill="var(--text-secondary)" font-size="8" text-anchor="end">${escapeHTML(cat.slice(0, 10))}</text><rect x="50" y="${y}" width="${w}" height="10" rx="2" fill="${color}"/><text x="${56 + w}" y="${y + 8}" fill="var(--text-primary)" font-size="8">${counts[idx]}</text>`;
           }).join("")}
         </svg>
       `;
@@ -5669,7 +5632,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           detailsBox.style.display = "block";
           detailsBox.innerHTML = `
             <div class="active_focus_task">
-              <span class="focus_tag">${escapeHTML(task.category || "Inbox")}</span>
+              ${task.category ? `<span class="focus_tag">${escapeHTML(task.category)}</span>` : ""}
               <h3>${escapeHTML(task.title)}</h3>
               <p>${task.description ? escapeHTML(task.description) : "Focused session in progress"}</p>
             </div>
@@ -5966,8 +5929,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         wrapper.innerHTML = `<div class="empty_state_text">No task data yet.</div>`;
         return;
       }
-      completed.forEach((t) => { const c = t.category || "Inbox"; map[c] = (map[c] || 0) + 1; });
-      pending.forEach((t) => { const c = t.category || "Inbox"; map[c] = (map[c] || 0) + 1; });
+      completed.forEach((t) => { const c = t.category || "Untagged"; map[c] = (map[c] || 0) + 1; });
+      pending.forEach((t) => { const c = t.category || "Untagged"; map[c] = (map[c] || 0) + 1; });
 
       const data = Object.keys(map).map((label) => ({ label, value: map[label] }));
       const radius = 60;
@@ -6616,7 +6579,14 @@ document.addEventListener("DOMContentLoaded", async function () {
         setVal("task_due_date", task.isLater ? "" : (task.dueDate || getLocalDateString()));
         setVal("task_priority", task.priority || "Medium");
         this.updatePriorityPillsUI(task.priority || "Medium");
-        setVal("task_category", task.category || "Inbox");
+        const taskCatEl = document.getElementById("task_category");
+        if (taskCatEl && task.category && !Array.from(taskCatEl.options).some((o) => o.value === task.category)) {
+          const opt = document.createElement("option");
+          opt.value = task.category;
+          opt.textContent = task.category;
+          taskCatEl.insertBefore(opt, taskCatEl.options[taskCatEl.options.length - 1]);
+        }
+        setVal("task_category", task.category || "");
         const duration = String(task.estimatedDuration || 25);
         if (durationSelect && !Array.from(durationSelect.options).some((option) => option.value === duration)) {
           const option = new Option(duration + " mins", duration);
@@ -6656,7 +6626,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (advDetails) advDetails.open = false;
 
         const initPri = initialData?.priority || this.quickAddState.priority || "Medium";
-        const initCat = initialData?.category || this.quickAddState.category || "Inbox";
+        const initCat = initialData?.category || this.quickAddState.category || "";
         const dateMode = initialData?.dateMode || this.quickAddState.dateMode || "today";
         const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
         setVal("task_title", initialData?.title || "");
@@ -6729,7 +6699,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       const url = sanitizeUrl(document.getElementById("task_url")?.value || "");
       let dueDate = document.getElementById("task_due_date")?.value || "";
       const priority = document.getElementById("task_priority")?.value || "Medium";
-      const category = document.getElementById("task_category")?.value || "Inbox";
+      const rawCat = document.getElementById("task_category")?.value || "";
+      const category = rawCat === "custom" ? "" : rawCat;
       const estimatedDuration = parseInt(document.getElementById("task_duration")?.value, 10) || 25;
       const recurring = document.getElementById("task_recurring")?.value || "none";
       const doLaterChip = document.getElementById("chip_do_later");
@@ -6798,7 +6769,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         document.getElementById("routine_title").value = block.title || "";
         document.getElementById("routine_start_time").value = block.startTime || "09:00";
         document.getElementById("routine_end_time").value = block.endTime || "10:00";
-        document.getElementById("routine_category").value = block.category || "Routine";
+        document.getElementById("routine_category").value = block.category || "";
         document.getElementById("routine_color").value = block.color || "indigo";
         if (iconEl) iconEl.value = block.icon || "";
         this.routineForm?.querySelectorAll("input[name='routine_days']").forEach((cb) => {
@@ -6829,7 +6800,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       const title = (document.getElementById("routine_title")?.value || "").trim();
       const startTime = document.getElementById("routine_start_time")?.value || "";
       const endTime = document.getElementById("routine_end_time")?.value || "";
-      const category = document.getElementById("routine_category")?.value || "Routine";
+      const category = (document.getElementById("routine_category")?.value || "").trim();
       const color = document.getElementById("routine_color")?.value || "indigo";
       const icon = (document.getElementById("routine_icon")?.value || "").trim();
       const days = Array.from(this.routineForm?.querySelectorAll("input[name='routine_days']:checked") || []).map((cb) => cb.value);
@@ -6872,7 +6843,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (titleEl) titleEl.textContent = "Edit Habit";
         if (submitBtn) submitBtn.textContent = "Save Habit";
         document.getElementById("habit_title").value = habit.title || "";
-        document.getElementById("habit_category").value = habit.category || "Routine";
+        document.getElementById("habit_category").value = habit.category || "";
         document.getElementById("habit_color").value = habit.color || "indigo";
       } else {
         this.activeEditingHabitId = null;
@@ -7422,7 +7393,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         taskId: t.id,
         title: t.title,
         priority: t.priority || "Medium",
-        category: t.category || "Inbox",
+        category: t.category || "",
         oldDueDate: t.dueDate || "",
         oldIsLater: Boolean(t.isLater),
         estimatedDuration: t.estimatedDuration || 25,
@@ -7434,7 +7405,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         keystoneTaskId: primary ? primary.taskId : null,
         keystoneTitle: primary ? primary.title : "Select tasks for tomorrow",
         keystonePriority: primary ? primary.priority : "Medium",
-        keystoneCategory: primary ? primary.category : "Inbox",
+        keystoneCategory: primary ? primary.category : "",
         microStarter: "",
         items,
         supportingTasks: items.slice(1),
@@ -7529,7 +7500,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           taskId: task.id,
           title: task.title,
           priority: task.priority || "Medium",
-          category: task.category || "Inbox",
+          category: task.category || "",
           oldDueDate: task.dueDate || "",
           oldIsLater: Boolean(task.isLater),
           estimatedDuration: task.estimatedDuration || 25,
@@ -7560,7 +7531,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           keystoneTaskId: primary.taskId,
           keystoneTitle: primary.title,
           keystonePriority: primary.priority || "Medium",
-          keystoneCategory: primary.category || "Inbox",
+          keystoneCategory: primary.category || "",
           supportingTasks: selected.slice(1),
           items: selected,
           targetDate: tomStr,
@@ -7674,41 +7645,6 @@ document.addEventListener("DOMContentLoaded", async function () {
       } finally {
         delete slot.dataset.loading;
       }
-    }
-
-    async evaluateHabitWithAI(habitTitle, habitId) {
-      const card = document.getElementById("habit_ai_advisory_card");
-      if (!card) return;
-      card.hidden = true;
-      if (!this.geminiApiKey || (typeof navigator !== "undefined" && !navigator.onLine)) return;
-
-      try {
-        const { data } = await this.callGeminiWithFallback({
-          contents: [{ parts: [{ text: `Evaluate if habit "${habitTitle}" is unhealthy or counterproductive. Return ONLY JSON: {"isUnhealthy":boolean,"risk":"...","alternative":"...","tip":"..."}` }] }],
-          generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
-        });
-        const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || "{}");
-        if (parsed.isUnhealthy && typeof parsed.alternative === "string" && parsed.alternative.trim()) {
-          this.showAIAdvisoryCard(habitId, habitTitle, parsed.risk, parsed.alternative, parsed.tip);
-        } else {
-          card.hidden = true;
-        }
-      } catch (_) {
-        card.hidden = true;
-      }
-    }
-
-    showAIAdvisoryCard(habitId, title, risk, alternative, tip) {
-      const card = document.getElementById("habit_ai_advisory_card");
-      const cleanAlternative = typeof alternative === "string" ? alternative.trim() : "";
-      if (!card || !cleanAlternative) return;
-      this.pendingUnhealthyHabit = { id: habitId, alternativeTitle: cleanAlternative, category: "Health" };
-      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-      setTxt("ai_advisory_title", `Health Check: "${title}"`);
-      setTxt("ai_advisory_reason", risk || "");
-      setTxt("ai_advisory_alternative", cleanAlternative);
-      setTxt("ai_advisory_tip", tip || "");
-      card.hidden = false;
     }
 
     async analyzeHabitsWithAI(customPrompt = null) {
