@@ -10,6 +10,7 @@ PERMISSION_USAGE_PATTERNS = {
     "alarms": [r"chrome\.alarms\b"],
     "notifications": [r"chrome\.notifications\b"],
     "contextMenus": [r"chrome\.contextMenus\b"],
+    "offscreen": [r"chrome\.offscreen\b"],
 }
 
 INLINE_HTML_HANDLER_IN_JS_RE = re.compile(

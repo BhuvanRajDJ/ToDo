@@ -9,7 +9,8 @@
     "tabs",
     "alarms",
     "notifications",
-    "contextMenus"
+    "contextMenus",
+    "offscreen"
   ],
   "storage": {
     "managed_schema": "managed_storage.json"
