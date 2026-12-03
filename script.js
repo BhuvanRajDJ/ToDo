@@ -43,28 +43,151 @@ document.addEventListener("DOMContentLoaded", async function () {
     return getLocalDateString(d);
   }
 
-  function computeNextRecurringDueDate(dueDateStr, recurring) {
-    const base = parseLocalDate(dueDateStr || getLocalDateString());
+  function shiftLocalDateDays(dateStr, days) {
+    const d = parseLocalDate(dateStr);
+    d.setDate(d.getDate() + days);
+    return getLocalDateString(d);
+  }
+
+  function advanceSingleRecurringStep(dateStr, recurring, options = {}) {
+    const base = parseLocalDate(dateStr || getLocalDateString());
+    const anchorDay = Number.isFinite(Number(options.anchorDay)) && Number(options.anchorDay) > 0
+      ? Number(options.anchorDay)
+      : base.getDate();
+
     if (recurring === "daily") {
       base.setDate(base.getDate() + 1);
+      return getLocalDateString(base);
+    }
+    if (recurring === "weekdays") {
+      do {
+        base.setDate(base.getDate() + 1);
+      } while (base.getDay() === 0 || base.getDay() === 6);
       return getLocalDateString(base);
     }
     if (recurring === "weekly") {
       base.setDate(base.getDate() + 7);
       return getLocalDateString(base);
     }
+    if (recurring === "biweekly") {
+      base.setDate(base.getDate() + 14);
+      return getLocalDateString(base);
+    }
     if (recurring === "monthly") {
       const year = base.getFullYear();
       const month = base.getMonth();
-      const day = base.getDate();
       const targetMonthRaw = month + 1;
       const targetYear = year + Math.floor(targetMonthRaw / 12);
       const targetMonth = targetMonthRaw % 12;
       const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate();
-      const clampedDay = Math.min(day, lastDay);
+      const clampedDay = Math.min(anchorDay, lastDay);
+      return getLocalDateString(new Date(targetYear, targetMonth, clampedDay, 12, 0, 0, 0));
+    }
+    if (recurring === "yearly") {
+      const targetYear = base.getFullYear() + 1;
+      const targetMonth = base.getMonth();
+      const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+      const clampedDay = Math.min(anchorDay, lastDay);
+      return getLocalDateString(new Date(targetYear, targetMonth, clampedDay, 12, 0, 0, 0));
+    }
+    if (recurring === "custom") {
+      const rule = options.rule || {};
+      const interval = Math.max(1, Math.min(365, parseInt(rule.interval, 10) || 1));
+      const unit = ["days", "weeks", "months"].includes(rule.unit) ? rule.unit : "weeks";
+      if (unit === "days") {
+        base.setDate(base.getDate() + interval);
+        return getLocalDateString(base);
+      }
+      if (unit === "weeks") {
+        base.setDate(base.getDate() + interval * 7);
+        return getLocalDateString(base);
+      }
+      const year = base.getFullYear();
+      const month = base.getMonth();
+      const targetMonthRaw = month + interval;
+      const targetYear = year + Math.floor(targetMonthRaw / 12);
+      const targetMonth = targetMonthRaw % 12;
+      const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+      const clampedDay = Math.min(anchorDay, lastDay);
       return getLocalDateString(new Date(targetYear, targetMonth, clampedDay, 12, 0, 0, 0));
     }
     return getLocalDateString(base);
+  }
+
+  function computeNextRecurringDueDate(dueDateStr, recurring, options = {}) {
+    if (!recurring || recurring === "none") return getLocalDateString(dueDateStr || getLocalDateString());
+    const referenceTodayStr = options.referenceTodayStr || getLocalDateString();
+    const baseStr = dueDateStr || referenceTodayStr;
+    const anchorDay = Number.isFinite(Number(options.anchorDay)) && Number(options.anchorDay) > 0
+      ? Number(options.anchorDay)
+      : parseLocalDate(baseStr).getDate();
+
+    let nextStr = advanceSingleRecurringStep(baseStr, recurring, { rule: options.rule, anchorDay });
+    let guard = 0;
+    while (nextStr <= referenceTodayStr && guard < 1000) {
+      const stepped = advanceSingleRecurringStep(nextStr, recurring, { rule: options.rule, anchorDay });
+      if (stepped <= nextStr) break;
+      nextStr = stepped;
+      guard += 1;
+    }
+    return nextStr;
+  }
+
+  const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+  function isHabitScheduledOnDate(habit, dateStr) {
+    const scheduleType = habit?.scheduleType || "daily";
+    if (scheduleType === "daily" || scheduleType === "weekly_target") return true;
+    const dow = parseLocalDate(dateStr).getDay();
+    if (scheduleType === "weekdays") return dow >= 1 && dow <= 5;
+    if (scheduleType === "custom_days") {
+      const days = Array.isArray(habit?.scheduleDays) ? habit.scheduleDays : [];
+      return days.includes(WEEKDAY_LABELS[dow]);
+    }
+    return true;
+  }
+
+  function getPreviousScheduledDate(habit, fromDateStr, maxLookback = 14) {
+    for (let offset = 1; offset <= maxLookback; offset++) {
+      const candidate = shiftLocalDateDays(fromDateStr, -offset);
+      if (isHabitScheduledOnDate(habit, candidate)) return candidate;
+    }
+    return shiftLocalDateDays(fromDateStr, -1);
+  }
+
+  function countScheduledHabitDaysInWindow(habit, dateList) {
+    if (!Array.isArray(dateList) || dateList.length === 0) return 0;
+    const scheduleType = habit?.scheduleType || "daily";
+    if (scheduleType === "weekly_target") {
+      const target = Math.min(7, Math.max(1, Number(habit?.weeklyTarget) || 3));
+      const weeks = Math.max(1, Math.round(dateList.length / 7));
+      return target * weeks;
+    }
+    let count = 0;
+    for (let i = 0; i < dateList.length; i++) {
+      if (isHabitScheduledOnDate(habit, dateList[i])) count += 1;
+    }
+    return count;
+  }
+
+  function extractGeminiJSON(data, errorLabel = "AI returned an unreadable response. Try again.") {
+    const parts = Array.isArray(data?.candidates?.[0]?.content?.parts) ? data.candidates[0].content.parts : [];
+    const textPart = parts.find((p) => !p.thought && typeof p.text === "string")?.text
+      || parts.find((p) => typeof p.text === "string")?.text
+      || "";
+    const cleaned = String(textPart)
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    if (!cleaned) {
+      throw new Error(errorLabel);
+    }
+    try {
+      return JSON.parse(cleaned);
+    } catch (_) {
+      throw new Error(errorLabel);
+    }
   }
 
   function getISOWeekKey(date = new Date()) {
@@ -184,12 +307,62 @@ document.addEventListener("DOMContentLoaded", async function () {
       { value: "90", label: "90 mins (Ultradian Peak)" }
     ],
     recurrences: [
-      { value: "none", label: "Do not repeat" },
-      { value: "daily", label: "Repeat Daily" },
-      { value: "weekly", label: "Repeat Weekly" },
-      { value: "monthly", label: "Repeat Monthly" }
+      { value: "none", label: "Does not repeat" },
+      { value: "daily", label: "Daily" },
+      { value: "weekdays", label: "Weekdays (Mon–Fri)" },
+      { value: "weekly", label: "Weekly" },
+      { value: "biweekly", label: "Every 2 weeks" },
+      { value: "monthly", label: "Monthly" },
+      { value: "yearly", label: "Yearly" },
+      { value: "custom", label: "Custom interval…" }
     ]
   };
+
+  const PACING_TIMER_PRESETS = {
+    sprints: { pomodoroMin: 25, shortBreakMin: 5, longBreakMin: 15 },
+    deep_dive: { pomodoroMin: 60, shortBreakMin: 10, longBreakMin: 20 },
+    rule_of_three: { pomodoroMin: 40, shortBreakMin: 10, longBreakMin: 15 },
+    momentum: { pomodoroMin: 20, shortBreakMin: 5, longBreakMin: 15 }
+  };
+
+  function formatCoachCopy(voice, eventKey, ctx = {}) {
+    const v = ["stoic", "scientist", "empathetic", "hype"].includes(voice) ? voice : "stoic";
+    if (eventKey === "heroNudge") {
+      const title = ctx.title || "your top priority";
+      if (v === "scientist") return `Cognitive load is lowest now. Lock into "${title}".`;
+      if (v === "empathetic") return `Take one calm step on "${title}". Progress beats perfection.`;
+      if (v === "hype") return `Prime time! Knock out "${title}" and build unstoppable momentum.`;
+      return `Focus on one thing: "${title}".`;
+    }
+    if (eventKey === "taskComplete") {
+      const xp = ctx.xp || 100;
+      if (v === "scientist") return `Loop closed: "${ctx.title}" (+${xp} XP).`;
+      if (v === "empathetic") return `Well done finishing "${ctx.title}" (+${xp} XP).`;
+      if (v === "hype") return `Crushed "${ctx.title}"! +${xp} XP!`;
+      return `Completed "${ctx.title}" (+${xp} XP)`;
+    }
+    if (eventKey === "habitComplete") {
+      if (v === "scientist") return `"${ctx.title}" reinforced (+25 XP).`;
+      if (v === "empathetic") return `Steady ritual kept: "${ctx.title}" (+25 XP).`;
+      if (v === "hype") return `Streak fuel! "${ctx.title}" locked in (+25 XP)!`;
+      return `"${ctx.title}" checked (+25 XP)`;
+    }
+    if (eventKey === "focusLogged") {
+      const mins = ctx.minutes || 25;
+      if (v === "scientist") return `${mins}m attention block recorded (+100 XP).`;
+      if (v === "empathetic") return `Nice ${mins}m of gentle, steady focus (+100 XP).`;
+      if (v === "hype") return `Locked in for ${mins}m! +100 XP!`;
+      return `Logged ${mins}m focus (+100 XP)`;
+    }
+    if (eventKey === "alarmBanner") {
+      const isBreak = ctx.nextType !== "pomodoro";
+      if (v === "scientist") return isBreak ? "Focus interval complete. Rest restores prefrontal clarity." : "Recovery window ended. Ready for the next focus block.";
+      if (v === "empathetic") return isBreak ? "You showed up well. Step away for a gentle breath." : "Whenever you feel settled, start your next block.";
+      if (v === "hype") return isBreak ? "Session locked in! Recharge for the next round." : "Break's up—let's keep the streak rolling!";
+      return isBreak ? "Session complete. Take a brief break." : "Ready for the next focus block.";
+    }
+    return "";
+  }
 
   const CONFIG_SCHEDULE_ROUTINE = {
     colors: [
@@ -332,13 +505,38 @@ document.addEventListener("DOMContentLoaded", async function () {
   };
 
   // =========================================================================
-  // 1. NOTIFICATION & SUBTLE AUDIO CHIME SERVICES
+  // 1. NOTIFICATION, SUBTLE AUDIO CHIME & COMMAND HISTORY SERVICES
   // =========================================================================
   const NotificationService = {
+    isExtensionMode() {
+      return typeof chrome !== "undefined" && Boolean(chrome.runtime && chrome.runtime.id);
+    },
     isSupported() {
+      if (this.isExtensionMode()) return true;
       return "Notification" in window;
     },
+    async getPermissionStatus() {
+      if (this.isExtensionMode()) {
+        if (chrome.notifications && typeof chrome.notifications.getPermissionLevel === "function") {
+          return new Promise((resolve) => {
+            try {
+              chrome.notifications.getPermissionLevel((level) => {
+                if (chrome.runtime.lastError) resolve("granted");
+                else resolve(level || "granted");
+              });
+            } catch (_) {
+              resolve("granted");
+            }
+          });
+        }
+        return "granted";
+      }
+      return "Notification" in window ? Notification.permission : "denied";
+    },
     async requestPermission() {
+      if (this.isExtensionMode()) {
+        return (await this.getPermissionStatus()) === "granted";
+      }
       if (this.isSupported() && Notification.permission !== "granted") {
         const res = await Notification.requestPermission();
         return res === "granted";
@@ -346,7 +544,18 @@ document.addEventListener("DOMContentLoaded", async function () {
       return this.isSupported() && Notification.permission === "granted";
     },
     send(title, options = {}, enabled = true) {
-      if (enabled && this.isSupported() && Notification.permission === "granted") {
+      if (!enabled) return;
+      if (this.isExtensionMode()) {
+        void sendExtensionMessage({
+          type: "SEND_CHROME_NOTIFICATION",
+          payload: {
+            title: String(title || "Aurora Companion"),
+            message: String(options.body || "")
+          }
+        });
+        return;
+      }
+      if (this.isSupported() && Notification.permission === "granted") {
         try {
           new Notification(title, options);
         } catch (_) {}
@@ -356,8 +565,9 @@ document.addEventListener("DOMContentLoaded", async function () {
 
   const SoundEffects = {
     _ctx: null,
+    chimesEnabled: true,
     playCompletionChime() {
-      if (prefersReducedMotion()) return;
+      if (!this.chimesEnabled) return;
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return;
@@ -386,6 +596,55 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
   };
 
+  class CommandHistory {
+    constructor(maxSize = 30) {
+      this.maxSize = maxSize;
+      this.undoStack = [];
+      this.redoStack = [];
+      this.isExecuting = false;
+    }
+
+    push(command) {
+      if (this.isExecuting || !command || typeof command.undo !== "function" || typeof command.redo !== "function") return;
+      this.undoStack.push(command);
+      if (this.undoStack.length > this.maxSize) {
+        this.undoStack.shift();
+      }
+      this.redoStack.length = 0;
+    }
+
+    async undo() {
+      if (this.isExecuting || this.undoStack.length === 0) return null;
+      const cmd = this.undoStack.pop();
+      this.isExecuting = true;
+      try {
+        await cmd.undo();
+        this.redoStack.push(cmd);
+        return cmd;
+      } finally {
+        this.isExecuting = false;
+      }
+    }
+
+    async redo() {
+      if (this.isExecuting || this.redoStack.length === 0) return null;
+      const cmd = this.redoStack.pop();
+      this.isExecuting = true;
+      try {
+        await cmd.redo();
+        this.undoStack.push(cmd);
+        return cmd;
+      } finally {
+        this.isExecuting = false;
+      }
+    }
+
+    clear() {
+      this.undoStack.length = 0;
+      this.redoStack.length = 0;
+    }
+  }
+
   // =========================================================================
   // 2. CENTRAL HIGH-PERFORMANCE REACTIVE STATE STORE
   // =========================================================================
@@ -407,8 +666,16 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       this.routines = Array.isArray(initialData.routines) ? initialData.routines : [];
       this.routineMap = new Map(this.routines.map((r) => [String(r.id), r]));
-      this.habits = Array.isArray(initialData.habits) ? initialData.habits : [];
+      this.habits = Array.isArray(initialData.habits) ? initialData.habits.map((h) => Storage.normalizeHabit(h)) : [];
       this.habitMap = new Map(this.habits.map((h) => [String(h.id), h]));
+      this.goals = Array.isArray(initialData.goals) ? initialData.goals.map((g) => Storage.normalizeGoal(g)) : [];
+      this.goalMap = new Map(this.goals.map((g) => [String(g.id), g]));
+      this.goalCompletedCounts = (initialData.goalCompletedCounts && typeof initialData.goalCompletedCounts === "object")
+        ? { ...initialData.goalCompletedCounts }
+        : {};
+      this.todayCompletedTasks = Array.isArray(initialData.todayCompletedTasks)
+        ? initialData.todayCompletedTasks.map((t) => this._prepareTaskInMemory(t))
+        : [];
       this.journal = initialData.journal || {};
 
       const prefs = initialData.preferences || {};
@@ -425,17 +692,40 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.welcomeDialogShown = Boolean(prefs.welcomeDialogShown);
       this.tomorrowPlan = prefs.tomorrowPlan || null;
 
-      // Real XP & Grace Shield state
-      this.xpTotal = 0;
-      this.graceShieldWeek = "";
-      this.graceShieldUsed = false;
+      this.timerPrefs = {
+        pomodoroMin: 25,
+        shortBreakMin: 5,
+        longBreakMin: 15,
+        autoStartBreaks: false,
+        autoStartFocus: false,
+        ...(prefs.timerPrefs && typeof prefs.timerPrefs === "object" ? prefs.timerPrefs : {})
+      };
+      this.soundChimesEnabled = prefs.soundChimesEnabled !== false;
+      SoundEffects.chimesEnabled = this.soundChimesEnabled;
+      this.taskSortMode = typeof prefs.taskSortMode === "string" && prefs.taskSortMode ? prefs.taskSortMode : "manual";
+      this.syncMode = prefs.syncMode || "off";
+      this.syncDeviceId = prefs.syncDeviceId || "";
+      this.syncAccountId = prefs.syncAccountId || "";
+      this.syncCompletedWindowDays = Number.isFinite(Number(prefs.syncCompletedWindowDays)) ? Number(prefs.syncCompletedWindowDays) : 30;
+      this.overdueNotifiedDate = prefs.overdueNotifiedDate || "";
 
-      // Navigation state (supports legacy redirect view)
+      // Real XP & Grace Shield state
+      this.xpByDevice = prefs.xpByDevice && typeof prefs.xpByDevice === "object" ? { ...prefs.xpByDevice } : null;
+      this.xpTotal = Number(prefs.xpTotal) || 0;
+      this.graceShieldWeek = prefs.graceShieldWeek || "";
+      this.graceShieldUsed = Boolean(prefs.graceShieldUsed);
+      this.commandHistory = new CommandHistory(30);
+
+      // Navigation state (supports aurora_redirect_view, legacy indigo_redirect_view, and hash routes)
       let initialRedirect = "";
       try {
-        initialRedirect = localStorage.getItem("indigo_redirect_view") || "";
-        if (initialRedirect) localStorage.removeItem("indigo_redirect_view");
+        initialRedirect = localStorage.getItem("aurora_redirect_view") || localStorage.getItem("indigo_redirect_view") || "";
+        localStorage.removeItem("aurora_redirect_view");
+        localStorage.removeItem("indigo_redirect_view");
       } catch (_) {}
+      if (!initialRedirect && typeof window !== "undefined" && window.location?.hash) {
+        initialRedirect = window.location.hash.slice(1);
+      }
 
       this.currentView = "today";
       this.planMode = "pipeline"; // "pipeline" | "routine"
@@ -456,7 +746,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (t.id !== "general_focus") {
           this._incCategory(t.category, 1);
           const numId = Number(t.id);
-          if (Number.isFinite(numId) && numId > maxNumericId) maxNumericId = numId;
+          if (Number.isSafeInteger(numId) && numId > maxNumericId) maxNumericId = numId;
         }
       }
       if (maxNumericId >= this.nextId) {
@@ -464,20 +754,26 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       // Timer state (synced with background.js)
+      const defaultPomoSec = this.getDefaultDurationForMode("pomodoro");
       this.timer = {
         isRunning: false,
         type: "pomodoro",
-        duration: 25 * 60,
-        totalDuration: 25 * 60,
+        duration: defaultPomoSec,
+        totalDuration: defaultPomoSec,
+        customDuration: null,
         activeTaskId: null,
         activeTaskTitle: "",
+        savedFocusTaskId: null,
+        savedFocusTaskTitle: "",
         targetEndTime: null,
         stopwatchStartTime: null,
         elapsedSeconds: 0,
         completedSessions: 0,
-        alarmActive: false
+        alarmActive: false,
+        isMicroStart: false
       };
       this.savedFocusTaskId = null;
+      this.savedFocusTaskTitle = "";
       this.timerInterval = null;
       this.isAlarmActive = false;
       this.alarmInterval = null;
@@ -490,21 +786,56 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     async loadExtraPreferences() {
-      const [xpTotal, graceWeek, graceUsed] = await Promise.all([
-        Storage.getPreference("xp_total", 0),
-        Storage.getPreference("grace_shield_week", ""),
-        Storage.getPreference("grace_shield_used", false)
-      ]);
-      this.xpTotal = Number(xpTotal) || 0;
+      const prefsMap = await Storage.getAllPreferences();
+      const prefs = Storage.buildPreferencesObject(prefsMap);
+
+      this.xpByDevice = prefs.xpByDevice ? { ...prefs.xpByDevice } : null;
+      this.xpTotal = Number(prefs.xpTotal) || 0;
+      if (!this.syncDeviceId) {
+        this.syncDeviceId = prefs.syncDeviceId || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : `dev_${Date.now().toString(36)}`);
+        if (!prefs.syncDeviceId) {
+          Storage.savePreference(Storage.SYNC_DEVICE_ID_PREF, this.syncDeviceId).catch(() => {});
+        }
+      }
+      this.syncMode = prefs.syncMode || "off";
+      this.syncAccountId = prefs.syncAccountId || "";
+      this.syncCompletedWindowDays = prefs.syncCompletedWindowDays;
+      this.overdueNotifiedDate = prefs.overdueNotifiedDate || "";
+      this.soundChimesEnabled = prefs.soundChimesEnabled !== false;
+      SoundEffects.chimesEnabled = this.soundChimesEnabled;
+      this.taskSortMode = prefs.taskSortMode || "manual";
+      if (prefs.timerPrefs) {
+        this.timerPrefs = { ...this.timerPrefs, ...prefs.timerPrefs };
+      }
+
       const thisWeek = getISOWeekKey();
-      if (graceWeek !== thisWeek) {
+      if (prefs.graceShieldWeek !== thisWeek) {
         this.graceShieldWeek = thisWeek;
         this.graceShieldUsed = false;
+        await Storage.putBatch("preferences", [
+          { key: "grace_shield_week", value: thisWeek },
+          { key: "grace_shield_used", value: false }
+        ]).catch(() => {});
+        Storage.broadcastDataChanged("preferences");
       } else {
-        this.graceShieldWeek = graceWeek;
-        this.graceShieldUsed = Boolean(graceUsed);
+        this.graceShieldWeek = prefs.graceShieldWeek;
+        this.graceShieldUsed = Boolean(prefs.graceShieldUsed);
       }
+
+      await this._mirrorRuntimePrefsToExtensionLocal();
       await this.verifyHabitsStreaksOnBoot();
+    }
+
+    async _mirrorRuntimePrefsToExtensionLocal() {
+      await Promise.all([
+        Storage.setExtensionLocal("aurora_notifications_enabled", this.notificationsEnabled),
+        Storage.setExtensionLocal("aurora_alarm_sound", this.alarmSound),
+        Storage.setExtensionLocal("aurora_timer_prefs", this.timerPrefs),
+        Storage.setExtensionLocal("aurora_overdue_notified_date", this.overdueNotifiedDate || "")
+      ]).catch(() => {});
+      if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+        void sendExtensionMessage({ type: "TIMER_UPDATE_PREFS", payload: this.timerPrefs });
+      }
     }
 
     _prepareTaskInMemory(task) {
@@ -521,13 +852,55 @@ document.addEventListener("DOMContentLoaded", async function () {
         url: sanitizeUrl(task.url || "")
       });
       normalized._searchText = `${normalized.title.toLowerCase()} ${normalized.description.toLowerCase()} ${normalized.category.toLowerCase()} ${(normalized.url || "").toLowerCase()}`;
-      normalized._createdAtMs = normalized.createdAt ? (Date.parse(normalized.createdAt) || Number(normalized.id) || 0) : (Number(normalized.id) || 0);
+      const numId = Number(normalized.id);
+      const idFallback = Number.isSafeInteger(numId) ? numId : 0;
+      normalized._createdAtMs = normalized.createdAt ? (Date.parse(normalized.createdAt) || idFallback) : idFallback;
       return normalized;
     }
 
     _stripInternalFields(task) {
       const { _searchText, _createdAtMs, ...clean } = task;
       return clean;
+    }
+
+    getEffectiveSortOrder(task) {
+      if (typeof task?.sortOrder === "number" && Number.isFinite(task.sortOrder)) {
+        return task.sortOrder;
+      }
+      return -(Number(task?._createdAtMs) || 0);
+    }
+
+    _syncTodayCompletedTask(task, shouldInclude) {
+      if (!task || task.id === "general_focus") return;
+      const key = String(task.id);
+      const idx = this.todayCompletedTasks.findIndex((t) => String(t.id) === key);
+      const todayStr = getLocalDateString();
+      const isTodayComp = Boolean(shouldInclude && task.completed && task.completedDate && getLocalDateString(task.completedDate) === todayStr);
+      if (isTodayComp) {
+        if (idx !== -1) this.todayCompletedTasks[idx] = task;
+        else this.todayCompletedTasks.push(task);
+      } else if (idx !== -1) {
+        this.todayCompletedTasks.splice(idx, 1);
+      }
+    }
+
+    _adjustGoalCompletedCount(goalId, delta) {
+      if (!goalId || !delta) return;
+      const key = String(goalId);
+      const next = Math.max(0, (Number(this.goalCompletedCounts[key]) || 0) + delta);
+      if (next === 0) delete this.goalCompletedCounts[key];
+      else this.goalCompletedCounts[key] = next;
+    }
+
+    syncTaskDueAlarms() {
+      if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
+      const scheduled = [];
+      for (let i = 0; i < this.tasks.length; i++) {
+        const t = this.tasks[i];
+        if (!t || t.id === "general_focus" || t.completed || t.isLater || !t.dueDate || !t.dueTime) continue;
+        scheduled.push({ id: t.id, title: t.title, dueDate: t.dueDate, dueTime: t.dueTime });
+      }
+      void sendExtensionMessage({ type: "SYNC_TASK_ALARMS", payload: { tasks: scheduled } });
     }
 
     _incCategory(cat, delta) {
@@ -575,8 +948,37 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     awardXP(delta) {
       if (!delta) return;
-      this.xpTotal = Math.max(0, (this.xpTotal || 0) + delta);
-      Storage.savePreference("xp_total", this.xpTotal).catch(() => {});
+      const devKey = this.syncDeviceId || "local";
+      const buckets = this.xpByDevice ? { ...this.xpByDevice } : {};
+      if (Object.keys(buckets).length === 0 && (this.xpTotal || 0) > 0) {
+        buckets.legacy = Math.max(0, Number(this.xpTotal) || 0);
+      }
+      if (delta >= 0) {
+        buckets[devKey] = Math.max(0, (Number(buckets[devKey]) || 0) + delta);
+      } else {
+        let remaining = Math.abs(delta);
+        const curDev = Math.max(0, Number(buckets[devKey]) || 0);
+        const takeDev = Math.min(curDev, remaining);
+        buckets[devKey] = curDev - takeDev;
+        remaining -= takeDev;
+        if (remaining > 0) {
+          for (const k of Object.keys(buckets)) {
+            if (remaining <= 0) break;
+            const avail = Math.max(0, Number(buckets[k]) || 0);
+            const take = Math.min(avail, remaining);
+            buckets[k] = avail - take;
+            remaining -= take;
+          }
+        }
+      }
+      this.xpByDevice = buckets;
+      this.xpTotal = Object.values(buckets).reduce((sum, n) => sum + Math.max(0, Number(n) || 0), 0);
+      Storage.putBatch("preferences", [
+        { key: "xp_by_device", value: this.xpByDevice },
+        { key: "xp_total", value: this.xpTotal }
+      ])
+        .then(() => Storage.broadcastDataChanged("preferences"))
+        .catch(() => {});
       this.emit("xpUpdated", this.xpTotal);
     }
 
@@ -584,27 +986,36 @@ document.addEventListener("DOMContentLoaded", async function () {
     // Navigation & Legacy Aliases
     // -----------------------------------------------------------------------
     _applyViewTarget(rawView) {
-      const v = String(rawView || "today").toLowerCase();
+      const v = String(rawView || "today").toLowerCase().replace(/^#/, "");
       if (v === "dashboard" || v === "today") {
         this.currentView = "today";
       } else if (v === "focus" || v === "timer") {
         this.currentView = "focus";
-      } else if (v === "routine") {
+      } else if (v === "routine" || v === "plan:routine") {
         this.currentView = "plan";
         this.planMode = "routine";
       } else if (v === "plan") {
         this.currentView = "plan";
+      } else if (v.startsWith("plan:")) {
+        const sub = v.slice(5);
+        this.currentView = "plan";
+        this.planMode = "pipeline";
+        this.planFilter = ["all", "today", "tomorrow", "upcoming", "overdue", "later", "completed"].includes(sub) ? sub : "all";
       } else if (["all", "tomorrow", "upcoming", "overdue", "later", "completed"].includes(v)) {
         this.currentView = "plan";
         this.planMode = "pipeline";
         this.planFilter = v;
-      } else if (v === "habits" || v === "consistency") {
+      } else if (v === "habits" || v === "consistency" || v === "habits:tracker") {
         this.currentView = "habits";
         this.habitsMode = "tracker";
-      } else if (v === "consistency_history") {
+      } else if (v === "consistency_history" || v === "habits:history") {
         this.currentView = "habits";
         this.habitsMode = "history";
-      } else if (["insights", "journal", "settings"].includes(v)) {
+      } else if (v.startsWith("today:")) {
+        const sub = v.slice(6);
+        this.currentView = "today";
+        this.todayFilter = ["all", "high", "later", "completed"].includes(sub) ? sub : "all";
+      } else if (["goals", "insights", "journal", "settings"].includes(v)) {
         this.currentView = v;
       } else {
         this.currentView = "today";
@@ -675,6 +1086,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.filters.search = nextSearch;
       this.filters.priority = nextPriority;
       this.filters.category = nextCategory;
+      this._invalidateCompletedCaches();
       this.emit("filtersChanged", this.filters);
     }
 
@@ -689,19 +1101,42 @@ document.addEventListener("DOMContentLoaded", async function () {
       const title = String(data.title || "").trim();
       if (!title) return null;
 
+      let defaultSortOrder = data.sortOrder;
+      if (defaultSortOrder === undefined || defaultSortOrder === null) {
+        let minOrder = 0;
+        let hasActive = false;
+        for (let i = 0; i < this.tasks.length; i++) {
+          const t = this.tasks[i];
+          if (t && t.id !== "general_focus") {
+            const ord = this.getEffectiveSortOrder(t);
+            if (!hasActive || ord < minOrder) {
+              minOrder = ord;
+              hasActive = true;
+            }
+          }
+        }
+        defaultSortOrder = hasActive ? minOrder - 1 : -Date.now();
+      }
+
       const draft = {
         id: data.id,
         title,
         description: String(data.description || "").trim(),
         url: sanitizeUrl(data.url || ""),
-        dueDate: data.dueDate || getLocalDateString(),
+        dueDate: data.isLater ? "" : (data.dueDate || getLocalDateString()),
+        dueTime: typeof data.dueTime === "string" ? data.dueTime : "",
         priority: data.priority || "Medium",
         category: String(data.category || "").trim(),
+        goalId: typeof data.goalId === "string" ? data.goalId : "",
+        sortOrder: defaultSortOrder,
         isLater: Boolean(data.isLater),
         subtasks: Array.isArray(data.subtasks) ? data.subtasks : [],
         completed: Boolean(data.completed),
         completedDate: data.completed ? (data.completedDate || new Date().toISOString()) : null,
         recurring: data.recurring || "none",
+        recurrenceRule: data.recurrenceRule && typeof data.recurrenceRule === "object" ? { ...data.recurrenceRule } : null,
+        recurrenceEndDate: typeof data.recurrenceEndDate === "string" ? data.recurrenceEndDate : "",
+        recurrenceAnchorDay: data.recurrenceAnchorDay || null,
         estimatedDuration: parseInt(data.estimatedDuration, 10) || 25,
         focusSessions: Array.isArray(data.focusSessions) ? data.focusSessions : [],
         createdAt: data.createdAt || new Date().toISOString()
@@ -714,13 +1149,16 @@ document.addEventListener("DOMContentLoaded", async function () {
         return null;
       }
       const task = this._prepareTaskInMemory(saved);
-      if (Number(task.id) >= this.nextId) this.nextId = Number(task.id) + 1;
+      const numId = Number(task.id);
+      if (Number.isSafeInteger(numId) && numId >= this.nextId) this.nextId = numId + 1;
       if (this.taskMap.has(String(task.id))) return this.getTaskById(task.id);
       Storage.broadcastDataChanged("tasks");
 
       this.taskMap.set(String(task.id), task);
       if (task.completed) {
         this.completedCount += 1;
+        this._syncTodayCompletedTask(task, true);
+        this._adjustGoalCompletedCount(task.goalId, 1);
         this._invalidateCompletedCaches();
       } else {
         this.tasks.push(task);
@@ -731,23 +1169,48 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (catChanged) this.emit("categoriesChanged", this.getCategories());
       this.emit("taskAdded", { task });
       this.emit("tasksUpdated", this.tasks);
+      if (task.goalId) this.emit("goalsUpdated", this.goals);
+      this.syncTaskDueAlarms();
+
+      if (!opts.fromHistory && task.id !== "general_focus") {
+        const snapshot = this._stripInternalFields(task);
+        this.commandHistory.push({
+          label: `Add "${task.title}"`,
+          undo: async () => { this.deleteTask(snapshot.id, { silent: true, fromHistory: true }); },
+          redo: async () => { this.restoreTask(snapshot, { fromHistory: true }); }
+        });
+      }
+
       if (!opts.silent) {
         this.emit("notification", { message: `"${task.title}" captured`, type: "success" });
       }
       return task;
     }
 
-    async saveTaskChanges(id, data) {
+    async saveTaskChanges(id, data, opts = {}) {
       const existing = this.getTaskById(id);
       if (!existing) return null;
+      const prevSnapshot = this._stripInternalFields(existing);
+      const prepared = this._prepareTaskInMemory({ ...existing, ...data, id: existing.id });
+      const cleanRecord = this._stripInternalFields(prepared);
       try {
-        await Storage.putItem("tasks", this._stripInternalFields({ ...existing, ...data }));
+        await Storage.putItem("tasks", cleanRecord);
       } catch (err) {
         this.emit("storageError", err);
         return null;
       }
-      const updated = this.updateTask(id, data, { persisted: true });
+      const updated = this.updateTask(id, cleanRecord, { ...opts, persisted: true });
       Storage.broadcastDataChanged("tasks");
+      this.syncTaskDueAlarms();
+
+      if (updated && !opts.fromHistory && existing.id !== "general_focus") {
+        const nextSnapshot = this._stripInternalFields(updated);
+        this.commandHistory.push({
+          label: `Edit "${updated.title}"`,
+          undo: async () => { await this.saveTaskChanges(existing.id, prevSnapshot, { silent: true, fromHistory: true }); },
+          redo: async () => { await this.saveTaskChanges(existing.id, nextSnapshot, { silent: true, fromHistory: true }); }
+        });
+      }
       return updated;
     }
 
@@ -770,8 +1233,16 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       if (prev.completed !== next.completed) {
         this.completedCount = Math.max(0, this.completedCount + (next.completed ? 1 : -1));
+        this._syncTodayCompletedTask(next, next.completed);
+        this._adjustGoalCompletedCount(prev.goalId, prev.completed ? -1 : 0);
+        this._adjustGoalCompletedCount(next.goalId, next.completed ? 1 : 0);
         this._invalidateCompletedCaches();
       } else if (next.completed) {
+        this._syncTodayCompletedTask(next, true);
+        if (prev.goalId !== next.goalId) {
+          this._adjustGoalCompletedCount(prev.goalId, -1);
+          this._adjustGoalCompletedCount(next.goalId, 1);
+        }
         this._patchCompletedCacheItem(next);
       }
 
@@ -786,23 +1257,28 @@ document.addEventListener("DOMContentLoaded", async function () {
         Storage.putItem("tasks", this._stripInternalFields(next))
           .then(() => Storage.broadcastDataChanged("tasks"))
           .catch((err) => this.emit("storageError", err));
+        this.syncTaskDueAlarms();
       }
 
       if (catChanged) this.emit("categoriesChanged", this.getCategories());
       this.emit("taskUpdated", { task: next, prev });
       this.emit("tasksUpdated", this.tasks);
+      if (prev.goalId !== next.goalId) this.emit("goalsUpdated", this.goals);
       if (!opts.silent) {
         this.emit("notification", { message: "Task saved", type: "success" });
       }
       return next;
     }
 
-    updateTasksBatch(updates, toastMessage = null) {
+    updateTasksBatch(updates, toastMessage = null, opts = {}) {
       if (!Array.isArray(updates) || updates.length === 0) return [];
       const toPersist = [];
       const changedIds = [];
+      const prevSnapshots = [];
+      const nextSnapshots = [];
       let catChanged = false;
       let completedMutated = false;
+      let goalChanged = false;
 
       for (let i = 0; i < updates.length; i++) {
         const { id, data } = updates[i];
@@ -813,6 +1289,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         const prev = existing;
         const next = this._prepareTaskInMemory({ ...existing, ...data, id: existing.id });
         this.taskMap.set(key, next);
+        prevSnapshots.push({ id: existing.id, data: this._stripInternalFields(prev) });
+        nextSnapshots.push({ id: existing.id, data: this._stripInternalFields(next) });
 
         const idx = this.tasks.findIndex((t) => String(t.id) === key);
         if (!next.completed) {
@@ -824,8 +1302,18 @@ document.addEventListener("DOMContentLoaded", async function () {
 
         if (prev.completed !== next.completed) {
           this.completedCount = Math.max(0, this.completedCount + (next.completed ? 1 : -1));
+          this._syncTodayCompletedTask(next, next.completed);
+          if (prev.completed) this._adjustGoalCompletedCount(prev.goalId, -1);
+          if (next.completed) this._adjustGoalCompletedCount(next.goalId, 1);
           completedMutated = true;
+        } else if (next.completed) {
+          this._syncTodayCompletedTask(next, true);
+          if (prev.goalId !== next.goalId) {
+            this._adjustGoalCompletedCount(prev.goalId, -1);
+            this._adjustGoalCompletedCount(next.goalId, 1);
+          }
         }
+        if (prev.goalId !== next.goalId) goalChanged = true;
         if (prev.category !== next.category && existing.id !== "general_focus") {
           catChanged = this._incCategory(prev.category, -1) || catChanged;
           catChanged = this._incCategory(next.category, 1) || catChanged;
@@ -841,14 +1329,78 @@ document.addEventListener("DOMContentLoaded", async function () {
       Storage.putBatch("tasks", toPersist)
         .then(() => Storage.broadcastDataChanged("tasks"))
         .catch((err) => this.emit("storageError", err));
+      this.syncTaskDueAlarms();
+
+      if (!opts.fromHistory) {
+        this.commandHistory.push({
+          label: `Update ${changedIds.length} task(s)`,
+          undo: async () => { this.updateTasksBatch(prevSnapshots, null, { fromHistory: true }); },
+          redo: async () => { this.updateTasksBatch(nextSnapshots, null, { fromHistory: true }); }
+        });
+      }
 
       if (catChanged) this.emit("categoriesChanged", this.getCategories());
+      if (goalChanged || completedMutated) this.emit("goalsUpdated", this.goals);
       this.emit("tasksBatchUpdated", { ids: changedIds });
       this.emit("tasksUpdated", this.tasks);
       if (toastMessage) {
         this.emit("notification", { message: toastMessage, type: "success" });
       }
       return changedIds;
+    }
+
+    reorderTasks(orderedUpdates, opts = {}) {
+      if (!Array.isArray(orderedUpdates) || orderedUpdates.length === 0) return [];
+      const prevUpdates = [];
+      const nextUpdates = [];
+      const toPersist = [];
+      const changedIds = [];
+
+      for (let i = 0; i < orderedUpdates.length; i++) {
+        const { id, sortOrder } = orderedUpdates[i];
+        const key = String(id);
+        const existing = this.taskMap.get(key);
+        if (!existing) continue;
+        prevUpdates.push({ id: existing.id, sortOrder: existing.sortOrder ?? null });
+        nextUpdates.push({ id: existing.id, sortOrder });
+        const next = this._prepareTaskInMemory({ ...existing, sortOrder, id: existing.id });
+        this.taskMap.set(key, next);
+        const idx = this.tasks.findIndex((t) => String(t.id) === key);
+        if (idx !== -1) this.tasks[idx] = next;
+        toPersist.push(this._stripInternalFields(next));
+        changedIds.push(next.id);
+      }
+
+      if (toPersist.length === 0) return [];
+      Storage.putBatch("tasks", toPersist)
+        .then(() => Storage.broadcastDataChanged("tasks"))
+        .catch((err) => this.emit("storageError", err));
+
+      if (!opts.fromHistory) {
+        this.commandHistory.push({
+          label: "Reorder tasks",
+          undo: async () => { this.reorderTasks(prevUpdates, { fromHistory: true }); },
+          redo: async () => { this.reorderTasks(nextUpdates, { fromHistory: true }); }
+        });
+      }
+
+      this.emit("tasksBatchUpdated", { ids: changedIds });
+      this.emit("tasksUpdated", this.tasks);
+      return changedIds;
+    }
+
+    _cleanupLocalTaskRefsInMemory(deletedIdSet) {
+      let routinesChanged = false;
+      for (let i = 0; i < this.routines.length; i++) {
+        const r = this.routines[i];
+        if (r && r.taskId != null && deletedIdSet.has(String(r.taskId))) {
+          const updated = { ...r, taskId: null, taskSyncId: null };
+          this.routines[i] = updated;
+          this.routineMap.set(String(updated.id), updated);
+          routinesChanged = true;
+        }
+      }
+      if (routinesChanged) this.emit("routinesUpdated", this.routines);
     }
 
     deleteTask(id, opts = {}) {
@@ -862,6 +1414,8 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       if (task.completed) {
         this.completedCount = Math.max(0, this.completedCount - 1);
+        this._syncTodayCompletedTask(task, false);
+        this._adjustGoalCompletedCount(task.goalId, -1);
         this._invalidateCompletedCaches();
       }
 
@@ -871,43 +1425,176 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.resetTimer();
       }
 
+      this._cleanupLocalTaskRefsInMemory(new Set([key]));
+
       Storage.deleteItem("tasks", task.id)
         .then(() => Storage.broadcastDataChanged("tasks"))
         .catch((err) => this.emit("storageError", err));
+      this.syncTaskDueAlarms();
 
       if (catChanged) this.emit("categoriesChanged", this.getCategories());
+      if (task.goalId) this.emit("goalsUpdated", this.goals);
       this.emit("taskDeleted", { id: task.id, task });
       this.emit("tasksUpdated", this.tasks);
 
+      const snapshot = this._stripInternalFields(task);
+      if (!opts.fromHistory && task.id !== "general_focus") {
+        this.commandHistory.push({
+          label: `Delete "${task.title}"`,
+          undo: async () => { this.restoreTask(snapshot, { fromHistory: true }); },
+          redo: async () => { this.deleteTask(snapshot.id, { silent: true, fromHistory: true }); }
+        });
+      }
+
       if (!opts.silent) {
-        const snapshot = this._stripInternalFields(task);
         this.emit("notification", {
           message: `Deleted "${task.title}"`,
           type: "info",
           undoLabel: "Undo",
-          onUndo: () => this.restoreTask(snapshot)
+          onUndo: () => this.restoreTask(snapshot, { fromHistory: true })
         });
       }
       return task;
     }
 
-    restoreTask(snapshot) {
+    deleteTasksBatch(ids, opts = {}) {
+      if (!Array.isArray(ids) || ids.length === 0) return [];
+      const snapshots = [];
+      const deletedIds = [];
+      const deletedIdSet = new Set();
+      let catChanged = false;
+      let completedDeleted = false;
+      let goalAffected = false;
+
+      for (let i = 0; i < ids.length; i++) {
+        const key = String(ids[i]);
+        const task = this.taskMap.get(key);
+        if (!task || task.id === "general_focus") continue;
+        snapshots.push(this._stripInternalFields(task));
+        deletedIds.push(task.id);
+        deletedIdSet.add(key);
+
+        this.taskMap.delete(key);
+        const idx = this.tasks.findIndex((t) => String(t.id) === key);
+        if (idx !== -1) this.tasks.splice(idx, 1);
+        if (task.completed) {
+          this.completedCount = Math.max(0, this.completedCount - 1);
+          this._syncTodayCompletedTask(task, false);
+          this._adjustGoalCompletedCount(task.goalId, -1);
+          completedDeleted = true;
+        }
+        if (task.goalId) goalAffected = true;
+        if (this._incCategory(task.category, -1)) catChanged = true;
+      }
+
+      if (deletedIds.length === 0) return [];
+      if (completedDeleted) this._invalidateCompletedCaches();
+      if (this.timer.activeTaskId != null && deletedIdSet.has(String(this.timer.activeTaskId))) {
+        this.resetTimer();
+      }
+      this._cleanupLocalTaskRefsInMemory(deletedIdSet);
+
+      Storage.deleteBatch("tasks", deletedIds)
+        .then(() => Storage.broadcastDataChanged("tasks"))
+        .catch((err) => this.emit("storageError", err));
+      this.syncTaskDueAlarms();
+
+      if (catChanged) this.emit("categoriesChanged", this.getCategories());
+      if (goalAffected) this.emit("goalsUpdated", this.goals);
+      this.emit("tasksBatchUpdated", { ids: deletedIds });
+      this.emit("tasksUpdated", this.tasks);
+
+      if (!opts.fromHistory) {
+        this.commandHistory.push({
+          label: `Delete ${deletedIds.length} task(s)`,
+          undo: async () => { this.restoreTasksBatch(snapshots, { fromHistory: true }); },
+          redo: async () => { this.deleteTasksBatch(deletedIds, { silent: true, fromHistory: true }); }
+        });
+      }
+
+      if (!opts.silent) {
+        this.emit("notification", {
+          message: `Deleted ${deletedIds.length} task${deletedIds.length === 1 ? "" : "s"}`,
+          type: "info",
+          undoLabel: "Undo",
+          onUndo: () => this.restoreTasksBatch(snapshots, { fromHistory: true })
+        });
+      }
+      return deletedIds;
+    }
+
+    restoreTasksBatch(snapshots, opts = {}) {
+      if (!Array.isArray(snapshots) || snapshots.length === 0) return [];
+      const toPersist = [];
+      const restoredIds = [];
+      let catChanged = false;
+      let completedRestored = false;
+      let goalAffected = false;
+
+      for (let i = 0; i < snapshots.length; i++) {
+        const snap = snapshots[i];
+        if (!snap) continue;
+        const task = this._prepareTaskInMemory(snap);
+        this.taskMap.set(String(task.id), task);
+        if (task.completed) {
+          this.completedCount += 1;
+          this._syncTodayCompletedTask(task, true);
+          this._adjustGoalCompletedCount(task.goalId, 1);
+          completedRestored = true;
+        } else if (!this.tasks.some((t) => String(t.id) === String(task.id))) {
+          this.tasks.push(task);
+        }
+        if (task.goalId) goalAffected = true;
+        if (task.id !== "general_focus" && this._incCategory(task.category, 1)) catChanged = true;
+        toPersist.push(this._stripInternalFields(task));
+        restoredIds.push(task.id);
+      }
+
+      if (toPersist.length === 0) return [];
+      if (completedRestored) this._invalidateCompletedCaches();
+      Storage.putBatch("tasks", toPersist)
+        .then(() => Storage.broadcastDataChanged("tasks"))
+        .catch((err) => this.emit("storageError", err));
+      this.syncTaskDueAlarms();
+      if (catChanged) this.emit("categoriesChanged", this.getCategories());
+      if (goalAffected) this.emit("goalsUpdated", this.goals);
+      this.emit("tasksBatchUpdated", { ids: restoredIds });
+      this.emit("tasksUpdated", this.tasks);
+      if (!opts.silent) {
+        this.emit("notification", { message: `Restored ${restoredIds.length} task(s)`, type: "info" });
+      }
+      return restoredIds;
+    }
+
+    restoreTask(snapshot, opts = {}) {
       if (!snapshot) return null;
       const task = this._prepareTaskInMemory(snapshot);
       this.taskMap.set(String(task.id), task);
       if (task.completed) {
         this.completedCount += 1;
+        this._syncTodayCompletedTask(task, true);
+        this._adjustGoalCompletedCount(task.goalId, 1);
         this._invalidateCompletedCaches();
-      } else {
+      } else if (!this.tasks.some((t) => String(t.id) === String(task.id))) {
         this.tasks.push(task);
       }
       const catChanged = task.id !== "general_focus" && this._incCategory(task.category, 1);
       Storage.putItem("tasks", this._stripInternalFields(task))
         .then(() => Storage.broadcastDataChanged("tasks"))
         .catch((err) => this.emit("storageError", err));
+      this.syncTaskDueAlarms();
       if (catChanged) this.emit("categoriesChanged", this.getCategories());
+      if (task.goalId) this.emit("goalsUpdated", this.goals);
       this.emit("taskAdded", { task });
       this.emit("tasksUpdated", this.tasks);
+      if (!opts.fromHistory && task.id !== "general_focus") {
+        const clean = this._stripInternalFields(task);
+        this.commandHistory.push({
+          label: `Restore "${task.title}"`,
+          undo: async () => { this.deleteTask(clean.id, { silent: true, fromHistory: true }); },
+          redo: async () => { this.restoreTask(clean, { fromHistory: true }); }
+        });
+      }
       return task;
     }
 
@@ -918,13 +1605,40 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       const prev = { ...task };
       const nowCompleted = !task.completed;
+      const todayStr = getLocalDateString();
+      const hasRecurrence = Boolean(task.recurring && task.recurring !== "none");
+
+      let nextDueDate = "";
+      let shouldSpawnRecurring = false;
+      let duplicateAlreadyScheduled = false;
+      if (nowCompleted && hasRecurrence) {
+        const anchorDay = task.recurrenceAnchorDay || parseLocalDate(task.dueDate || todayStr).getDate();
+        nextDueDate = computeNextRecurringDueDate(task.dueDate || todayStr, task.recurring, {
+          referenceTodayStr: todayStr,
+          rule: task.recurrenceRule,
+          anchorDay
+        });
+        const withinEndDate = !task.recurrenceEndDate || nextDueDate <= task.recurrenceEndDate;
+        if (withinEndDate) {
+          if (task.spawnedNextTaskId !== null && task.spawnedNextTaskId !== undefined && task.spawnedNextTaskId !== "") {
+            const existingSpawn = this.taskMap.get(String(task.spawnedNextTaskId));
+            if (existingSpawn && !existingSpawn.completed) {
+              duplicateAlreadyScheduled = true;
+            }
+          }
+          if (!duplicateAlreadyScheduled) {
+            shouldSpawnRecurring = true;
+          }
+        }
+      }
+
       const next = this._prepareTaskInMemory({
         ...task,
         completed: nowCompleted,
-        completedDate: nowCompleted ? new Date().toISOString() : null
+        completedDate: nowCompleted ? new Date().toISOString() : null,
+        spawnedNextTaskId: nowCompleted ? task.spawnedNextTaskId : null
       });
       const xpDelta = (next.estimatedDuration || 25) * 4;
-      const isRecurringCompletion = nowCompleted && Boolean(next.recurring && next.recurring !== "none");
 
       this.taskMap.set(key, next);
       const idx = this.tasks.findIndex((t) => String(t.id) === key);
@@ -932,30 +1646,39 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (nowCompleted) {
         if (idx !== -1) this.tasks.splice(idx, 1);
         this.completedCount += 1;
+        this._syncTodayCompletedTask(next, true);
+        this._adjustGoalCompletedCount(next.goalId, 1);
         this.awardXP(xpDelta);
         SoundEffects.playCompletionChime();
         this.emit("celebrate", { taskId: next.id });
       } else {
         if (idx === -1) this.tasks.push(next);
         this.completedCount = Math.max(0, this.completedCount - 1);
+        this._syncTodayCompletedTask(next, false);
+        this._adjustGoalCompletedCount(next.goalId, -1);
         this.awardXP(-xpDelta);
       }
 
       this._invalidateCompletedCaches();
 
-      let onUndo = opts.noUndo ? null : () => this.toggleTaskComplete(next.id, { noUndo: true });
+      let onUndo = opts.noUndo ? null : () => this.toggleTaskComplete(next.id, { noUndo: true, fromHistory: true });
 
-      if (isRecurringCompletion) {
-        const nextDueDate = computeNextRecurringDueDate(next.dueDate || getLocalDateString(), next.recurring);
+      if (shouldSpawnRecurring) {
+        const anchorDay = task.recurrenceAnchorDay || parseLocalDate(task.dueDate || todayStr).getDate();
         const nextDraft = {
           title: next.title,
           description: next.description,
           url: next.url || "",
           dueDate: nextDueDate,
+          dueTime: next.dueTime || "",
           priority: next.priority,
           category: next.category,
+          goalId: next.goalId || "",
           isLater: false,
           recurring: next.recurring,
+          recurrenceRule: next.recurrenceRule || null,
+          recurrenceEndDate: next.recurrenceEndDate || "",
+          recurrenceAnchorDay: anchorDay,
           estimatedDuration: next.estimatedDuration,
           subtasks: (next.subtasks || []).map((s) => ({ ...s, completed: false })),
           focusSessions: [],
@@ -969,9 +1692,16 @@ document.addEventListener("DOMContentLoaded", async function () {
           this.nextId
         )
           .then((res) => {
-            if (undoState.cancelled || !res || !res.spawnedRecord) return res;
+            if (undoState.cancelled || !res) return res;
+            if (res.completedRecord) {
+              const updatedComp = this._prepareTaskInMemory(res.completedRecord);
+              this.taskMap.set(key, updatedComp);
+              this._syncTodayCompletedTask(updatedComp, true);
+            }
+            if (!res.spawnedRecord) return res;
             const spawnedTask = this._prepareTaskInMemory(res.spawnedRecord);
-            if (Number(spawnedTask.id) >= this.nextId) this.nextId = Number(spawnedTask.id) + 1;
+            const spawnedNumId = Number(spawnedTask.id);
+            if (Number.isSafeInteger(spawnedNumId) && spawnedNumId >= this.nextId) this.nextId = spawnedNumId + 1;
             const spawnedKey = String(spawnedTask.id);
             if (!this.taskMap.has(spawnedKey)) {
               this.taskMap.set(spawnedKey, spawnedTask);
@@ -980,6 +1710,7 @@ document.addEventListener("DOMContentLoaded", async function () {
               if (catChanged) this.emit("categoriesChanged", this.getCategories());
               this.emit("taskAdded", { task: spawnedTask });
               this.emit("tasksUpdated", this.tasks);
+              this.syncTaskDueAlarms();
             }
             Storage.broadcastDataChanged("tasks");
             return res;
@@ -989,6 +1720,8 @@ document.addEventListener("DOMContentLoaded", async function () {
               this.taskMap.set(key, prev);
               if (!this.tasks.some((t) => String(t.id) === key)) this.tasks.push(prev);
               this.completedCount = Math.max(0, this.completedCount - 1);
+              this._syncTodayCompletedTask(prev, false);
+              this._adjustGoalCompletedCount(prev.goalId, -1);
               this.awardXP(-xpDelta);
               this._invalidateCompletedCaches();
               this.emit("taskUpdated", { task: prev, prev: next });
@@ -998,27 +1731,42 @@ document.addEventListener("DOMContentLoaded", async function () {
             return null;
           });
 
-        if (!opts.noUndo) {
-          onUndo = () => {
-            undoState.cancelled = true;
-            return this.undoRecurringCompletion(next.id, prev, xpDelta, txPromise);
-          };
-        }
+        onUndo = () => {
+          undoState.cancelled = true;
+          return this.undoRecurringCompletion(next.id, prev, xpDelta, txPromise);
+        };
       } else {
         Storage.putItem("tasks", this._stripInternalFields(next))
           .then(() => Storage.broadcastDataChanged("tasks"))
           .catch((err) => this.emit("storageError", err));
       }
 
+      this.syncTaskDueAlarms();
+      if (next.goalId) this.emit("goalsUpdated", this.goals);
       this.emit("taskUpdated", { task: next, prev });
       this.emit("tasksUpdated", this.tasks);
 
+      if (!opts.fromHistory && !opts.noUndo && onUndo) {
+        const undoFn = onUndo;
+        this.commandHistory.push({
+          label: `${nowCompleted ? "Complete" : "Restore"} "${next.title}"`,
+          undo: async () => { await undoFn(); },
+          redo: async () => { this.toggleTaskComplete(next.id, { noUndo: true, fromHistory: true, silent: true }); }
+        });
+      }
+
       if (!opts.silent) {
+        const coachVoice = this.personalityProfile?.coachVoice || "stoic";
+        const msg = nowCompleted
+          ? (duplicateAlreadyScheduled
+            ? `Completed "${next.title}" (+${xpDelta} XP · Next occurrence already scheduled)`
+            : formatCoachCopy(coachVoice, "taskComplete", { title: next.title, xp: xpDelta }))
+          : `Restored "${next.title}"`;
         this.emit("notification", {
-          message: nowCompleted ? `Completed "${next.title}" (+${xpDelta} XP)` : `Restored "${next.title}"`,
+          message: msg,
           type: nowCompleted ? "success" : "info",
           undoLabel: opts.noUndo ? "" : "Undo",
-          onUndo
+          onUndo: opts.noUndo ? null : onUndo
         });
       }
       return next;
@@ -1033,7 +1781,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       const restored = this._prepareTaskInMemory({
         ...current,
         completed: false,
-        completedDate: null
+        completedDate: null,
+        spawnedNextTaskId: null
       });
       this.taskMap.set(key, restored);
       if (!this.tasks.some((t) => String(t.id) === key)) {
@@ -1041,6 +1790,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
       if (current.completed) {
         this.completedCount = Math.max(0, this.completedCount - 1);
+        this._syncTodayCompletedTask(restored, false);
+        this._adjustGoalCompletedCount(restored.goalId, -1);
         this.awardXP(-xpDelta);
       }
       this._invalidateCompletedCaches();
@@ -1066,54 +1817,124 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.emit("storageError", err);
       }
 
+      this.syncTaskDueAlarms();
+      if (restored.goalId) this.emit("goalsUpdated", this.goals);
       this.emit("taskUpdated", { task: restored, prev: current });
       this.emit("tasksUpdated", this.tasks);
       this.emit("notification", { message: `Restored "${restored.title}"`, type: "info" });
       return restored;
     }
 
-    addSubtask(taskId, title) {
-      const task = this.getTaskById(taskId);
-      const clean = String(title || "").trim();
-      if (!task || !clean) return;
-      const subtasks = [...(task.subtasks || []), {
-        id: `${task.id}_sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        title: clean,
-        completed: false
-      }];
-      this.updateTask(task.id, { subtasks }, { silent: true });
+    _generateSubtaskId(taskId) {
+      if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID().slice(0, 8);
+      }
+      return `${taskId}_sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     }
 
-    addSubtasks(taskId, titlesArray) {
+    addSubtask(taskId, title, opts = {}) {
+      const task = this.getTaskById(taskId);
+      const clean = String(title || "").trim();
+      if (!task || !clean) return null;
+      const prevSubtasks = Array.isArray(task.subtasks) ? task.subtasks.map((s) => ({ ...s })) : [];
+      const newSub = {
+        id: this._generateSubtaskId(task.id),
+        title: clean,
+        completed: false,
+        updatedAt: Date.now()
+      };
+      const subtasks = [...prevSubtasks, newSub];
+      this.updateTask(task.id, { subtasks }, { silent: true });
+      if (!opts.fromHistory) {
+        this.commandHistory.push({
+          label: `Add step "${clean}"`,
+          undo: async () => { this.updateTask(task.id, { subtasks: prevSubtasks }, { silent: true }); },
+          redo: async () => { this.updateTask(task.id, { subtasks }, { silent: true }); }
+        });
+      }
+      return newSub;
+    }
+
+    addSubtasks(taskId, titlesArray, opts = {}) {
       const task = this.getTaskById(taskId);
       if (!task || !Array.isArray(titlesArray)) return;
+      const prevSubtasks = Array.isArray(task.subtasks) ? task.subtasks.map((s) => ({ ...s })) : [];
+      const now = Date.now();
       const added = titlesArray
         .map((t) => String(t || "").trim())
         .filter(Boolean)
-        .map((title, idx) => ({
-          id: `${task.id}_sub_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        .map((title) => ({
+          id: this._generateSubtaskId(task.id),
           title,
-          completed: false
+          completed: false,
+          updatedAt: now
         }));
       if (added.length === 0) return;
-      const subtasks = [...(task.subtasks || []), ...added];
+      const subtasks = [...prevSubtasks, ...added];
       this.updateTask(task.id, { subtasks }, { silent: true });
+      if (!opts.fromHistory) {
+        this.commandHistory.push({
+          label: `Add ${added.length} steps`,
+          undo: async () => { this.updateTask(task.id, { subtasks: prevSubtasks }, { silent: true }); },
+          redo: async () => { this.updateTask(task.id, { subtasks }, { silent: true }); }
+        });
+      }
     }
 
-    toggleSubtask(taskId, subtaskId) {
+    toggleSubtask(taskId, subtaskId, opts = {}) {
       const task = this.getTaskById(taskId);
       if (!task || !Array.isArray(task.subtasks)) return;
+      const prevSubtasks = task.subtasks.map((s) => ({ ...s }));
+      const now = Date.now();
       const subtasks = task.subtasks.map((s) =>
-        s.id === subtaskId ? { ...s, completed: !s.completed } : s
+        s.id === subtaskId ? { ...s, completed: !s.completed, updatedAt: now } : s
       );
       this.updateTask(task.id, { subtasks }, { silent: true });
+      if (!opts.fromHistory) {
+        this.commandHistory.push({
+          label: "Toggle step",
+          undo: async () => { this.updateTask(task.id, { subtasks: prevSubtasks }, { silent: true }); },
+          redo: async () => { this.updateTask(task.id, { subtasks }, { silent: true }); }
+        });
+      }
     }
 
-    deleteSubtask(taskId, subtaskId) {
+    renameSubtask(taskId, subtaskId, newTitle, opts = {}) {
+      const task = this.getTaskById(taskId);
+      const clean = String(newTitle || "").trim();
+      if (!task || !Array.isArray(task.subtasks) || !clean) return false;
+      const target = task.subtasks.find((s) => s.id === subtaskId);
+      if (!target || target.title === clean) return false;
+      const prevSubtasks = task.subtasks.map((s) => ({ ...s }));
+      const now = Date.now();
+      const subtasks = task.subtasks.map((s) =>
+        s.id === subtaskId ? { ...s, title: clean, updatedAt: now } : s
+      );
+      this.updateTask(task.id, { subtasks }, { silent: true });
+      if (!opts.fromHistory) {
+        this.commandHistory.push({
+          label: `Rename step to "${clean}"`,
+          undo: async () => { this.updateTask(task.id, { subtasks: prevSubtasks }, { silent: true }); },
+          redo: async () => { this.updateTask(task.id, { subtasks }, { silent: true }); }
+        });
+      }
+      return true;
+    }
+
+    deleteSubtask(taskId, subtaskId, opts = {}) {
       const task = this.getTaskById(taskId);
       if (!task || !Array.isArray(task.subtasks)) return;
+      const prevSubtasks = task.subtasks.map((s) => ({ ...s }));
       const subtasks = task.subtasks.filter((s) => s.id !== subtaskId);
+      if (subtasks.length === prevSubtasks.length) return;
       this.updateTask(task.id, { subtasks }, { silent: true });
+      if (!opts.fromHistory) {
+        this.commandHistory.push({
+          label: "Delete step",
+          undo: async () => { this.updateTask(task.id, { subtasks: prevSubtasks }, { silent: true }); },
+          redo: async () => { this.updateTask(task.id, { subtasks }, { silent: true }); }
+        });
+      }
     }
 
     // -----------------------------------------------------------------------
@@ -1141,12 +1962,13 @@ document.addEventListener("DOMContentLoaded", async function () {
       const search = (options.search !== undefined ? options.search : this.filters.search).trim();
       const priority = options.priority !== undefined ? options.priority : this.filters.priority;
       const category = options.category !== undefined ? options.category : this.filters.category;
-      const queryKey = `${search.toLowerCase()}|${priority}|${category}`;
+      const dateStr = options.dateStr ? getLocalDateString(options.dateStr) : "";
+      const queryKey = `${search.toLowerCase()}|${priority}|${category}|${dateStr}`;
 
       const shouldReset = reset || !this.completedPageCache.loaded || this.completedPageCache.queryKey !== queryKey;
       const offset = shouldReset ? 0 : this.completedPageCache.nextOffset;
 
-      const page = await Storage.getCompletedTasksPage({ offset, limit, search, priority, category });
+      const page = await Storage.getCompletedTasksPage({ offset, limit, search, priority, category, dateStr });
       const prepared = page.items.map((t) => {
         const p = this._prepareTaskInMemory(t);
         this.taskMap.set(String(p.id), p);
@@ -1174,7 +1996,9 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.completedPageCache.nextOffset = page.nextOffset;
       }
 
-      this.completedCount = page.total;
+      if (!dateStr && !search && priority === "All" && category === "All") {
+        this.completedCount = page.total;
+      }
       return this.completedPageCache;
     }
 
@@ -1193,34 +2017,357 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     // -----------------------------------------------------------------------
+    // Goals CRUD & Multi-Signal Progress Rollup
+    // -----------------------------------------------------------------------
+    getGoalById(id) {
+      return this.goalMap.get(String(id)) || null;
+    }
+
+    computeGoalProgress(goal) {
+      if (!goal) {
+        return { percent: 0, milestonesDone: 0, milestonesTotal: 0, tasksDone: 0, tasksPending: 0, habitsCount: 0 };
+      }
+      const milestones = (Array.isArray(goal.milestones) ? goal.milestones : []).filter((m) => !m.deletedAt);
+      const milestonesTotal = milestones.length;
+      const milestonesDone = milestones.filter((m) => Boolean(m.completed)).length;
+      let mWeightTotal = 0;
+      let mWeightDone = 0;
+      for (let i = 0; i < milestones.length; i++) {
+        const w = Number(milestones[i].weight) > 0 ? Number(milestones[i].weight) : 1;
+        mWeightTotal += w;
+        if (milestones[i].completed) mWeightDone += w;
+      }
+
+      const linkedActiveTasks = this.tasks.filter((t) => t.id !== "general_focus" && !t.completed && t.goalId === goal.id);
+      const tasksPending = linkedActiveTasks.length;
+      const tasksDone = Number(this.goalCompletedCounts[goal.id]) || 0;
+      const tasksTotal = tasksDone + tasksPending;
+
+      const linkedHabits = this.habits.filter((h) => h.goalId === goal.id);
+      const habitsCount = linkedHabits.length;
+
+      let percent = 0;
+      if (goal.status === "completed") {
+        percent = 100;
+      } else {
+        let weightedSum = 0;
+        let totalWeight = 0;
+        if (milestonesTotal > 0 && mWeightTotal > 0) {
+          weightedSum += (mWeightDone / mWeightTotal) * 0.5;
+          totalWeight += 0.5;
+        }
+        if (tasksTotal > 0) {
+          weightedSum += (tasksDone / tasksTotal) * 0.35;
+          totalWeight += 0.35;
+        }
+        if (habitsCount > 0) {
+          const past7 = [];
+          for (let j = 0; j < 7; j++) past7.push(getNDaysFromNow(-j));
+          let adhSum = 0;
+          for (let i = 0; i < linkedHabits.length; i++) {
+            const h = linkedHabits[i];
+            const hist = h.history || {};
+            let done7 = 0;
+            for (let j = 0; j < 7; j++) {
+              if (hist[past7[j]] === true) done7 += 1;
+            }
+            const expected7 = Math.max(1, countScheduledHabitDaysInWindow(h, past7));
+            adhSum += Math.min(1, done7 / expected7);
+          }
+          weightedSum += (adhSum / habitsCount) * 0.15;
+          totalWeight += 0.15;
+        }
+        percent = totalWeight > 0 ? Math.round((weightedSum / totalWeight) * 100) : 0;
+      }
+
+      return {
+        percent,
+        milestonesDone,
+        milestonesTotal,
+        tasksDone,
+        tasksPending,
+        habitsCount
+      };
+    }
+
+    addGoal(data, opts = {}) {
+      const title = String(data?.title || "").trim();
+      if (!title) return null;
+      const uuid = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+        ? crypto.randomUUID()
+        : `goal_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const now = Date.now();
+      const milestones = Array.isArray(data.milestones)
+        ? data.milestones.filter((m) => m && String(m.title || "").trim()).map((m) => ({
+            id: m.id || `ms_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            title: String(m.title).trim(),
+            completed: Boolean(m.completed),
+            weight: Number(m.weight) > 0 ? Number(m.weight) : 1,
+            updatedAt: now,
+            deletedAt: null
+          }))
+        : [];
+      const goal = Storage.normalizeGoal({
+        id: data.id || uuid,
+        syncId: data.syncId || data.id || uuid,
+        title,
+        description: String(data.description || "").trim(),
+        category: String(data.category || "").trim(),
+        color: data.color || "indigo",
+        status: ["active", "completed", "archived"].includes(data.status) ? data.status : "active",
+        targetDate: typeof data.targetDate === "string" ? data.targetDate : "",
+        milestones,
+        createdAt: data.createdAt || new Date().toISOString(),
+        updatedAt: now,
+        completedAt: data.status === "completed" ? (data.completedAt || new Date().toISOString()) : null
+      });
+      this.goals.push(goal);
+      this.goalMap.set(String(goal.id), goal);
+      Storage.putItem("goals", goal)
+        .then(() => Storage.broadcastDataChanged("goals"))
+        .catch((err) => this.emit("storageError", err));
+      this.emit("goalsUpdated", this.goals);
+      if (!opts.fromHistory) {
+        const snap = structuredClone(goal);
+        this.commandHistory.push({
+          label: `Create goal "${goal.title}"`,
+          undo: async () => { this.deleteGoal(snap.id, { silent: true, fromHistory: true }); },
+          redo: async () => { this.restoreGoal(snap, { fromHistory: true }); }
+        });
+      }
+      if (!opts.silent) {
+        this.emit("notification", { message: `Goal "${goal.title}" created`, type: "success" });
+      }
+      return goal;
+    }
+
+    restoreGoal(snapshot, opts = {}) {
+      if (!snapshot) return null;
+      const goal = Storage.normalizeGoal(snapshot);
+      if (!this.goalMap.has(String(goal.id))) {
+        this.goals.push(goal);
+      } else {
+        const idx = this.goals.findIndex((g) => String(g.id) === String(goal.id));
+        if (idx !== -1) this.goals[idx] = goal;
+      }
+      this.goalMap.set(String(goal.id), goal);
+      Storage.putItem("goals", goal)
+        .then(() => Storage.broadcastDataChanged("goals"))
+        .catch((err) => this.emit("storageError", err));
+      this.emit("goalsUpdated", this.goals);
+      if (!opts.silent) {
+        this.emit("notification", { message: `Restored goal "${goal.title}"`, type: "info" });
+      }
+      return goal;
+    }
+
+    updateGoal(id, data, opts = {}) {
+      const key = String(id);
+      const idx = this.goals.findIndex((g) => String(g.id) === key);
+      if (idx === -1) return null;
+      const prev = structuredClone(this.goals[idx]);
+      const nextStatus = data.status !== undefined
+        ? (["active", "completed", "archived"].includes(data.status) ? data.status : prev.status)
+        : prev.status;
+      const completedAt = nextStatus === "completed"
+        ? (prev.completedAt || data.completedAt || new Date().toISOString())
+        : (data.status !== undefined ? null : prev.completedAt);
+
+      const updated = Storage.normalizeGoal({
+        ...prev,
+        ...data,
+        id: prev.id,
+        syncId: prev.syncId,
+        title: data.title !== undefined ? String(data.title || "").trim() || prev.title : prev.title,
+        description: data.description !== undefined ? String(data.description || "").trim() : prev.description,
+        category: data.category !== undefined ? String(data.category || "").trim() : prev.category,
+        status: nextStatus,
+        completedAt,
+        updatedAt: Date.now()
+      });
+      this.goals[idx] = updated;
+      this.goalMap.set(key, updated);
+      Storage.putItem("goals", updated)
+        .then(() => Storage.broadcastDataChanged("goals"))
+        .catch((err) => this.emit("storageError", err));
+      this.emit("goalsUpdated", this.goals);
+      if (!opts.fromHistory) {
+        const nextSnap = structuredClone(updated);
+        this.commandHistory.push({
+          label: `Update goal "${updated.title}"`,
+          undo: async () => { this.updateGoal(prev.id, prev, { silent: true, fromHistory: true }); },
+          redo: async () => { this.updateGoal(nextSnap.id, nextSnap, { silent: true, fromHistory: true }); }
+        });
+      }
+      if (!opts.silent) {
+        this.emit("notification", { message: `Goal "${updated.title}" updated`, type: "success" });
+      }
+      return updated;
+    }
+
+    toggleGoalStatus(id, status, opts = {}) {
+      const goal = this.getGoalById(id);
+      if (!goal) return null;
+      const nextStatus = status || (goal.status === "completed" ? "active" : "completed");
+      return this.updateGoal(id, { status: nextStatus }, opts);
+    }
+
+    deleteGoal(id, opts = {}) {
+      const key = String(id);
+      const removed = this.goalMap.get(key);
+      if (!removed) return null;
+      this.goalMap.delete(key);
+      this.goals = this.goals.filter((g) => String(g.id) !== key);
+
+      const unlinkedTasks = [];
+      for (let i = 0; i < this.tasks.length; i++) {
+        if (this.tasks[i] && this.tasks[i].goalId === removed.id) {
+          const nextTask = this._prepareTaskInMemory({ ...this.tasks[i], goalId: "" });
+          this.tasks[i] = nextTask;
+          this.taskMap.set(String(nextTask.id), nextTask);
+          unlinkedTasks.push(this._stripInternalFields(nextTask));
+        }
+      }
+      const unlinkedHabits = [];
+      for (let i = 0; i < this.habits.length; i++) {
+        if (this.habits[i] && this.habits[i].goalId === removed.id) {
+          const nextHabit = { ...this.habits[i], goalId: "" };
+          this.habits[i] = nextHabit;
+          this.habitMap.set(String(nextHabit.id), nextHabit);
+          unlinkedHabits.push(nextHabit);
+        }
+      }
+      delete this.goalCompletedCounts[removed.id];
+
+      Storage.deleteItem("goals", removed.id)
+        .then(() => Storage.broadcastDataChanged("goals"))
+        .catch((err) => this.emit("storageError", err));
+      if (unlinkedTasks.length > 0) {
+        Storage.putBatch("tasks", unlinkedTasks)
+          .then(() => Storage.broadcastDataChanged("tasks"))
+          .catch((err) => this.emit("storageError", err));
+        this.emit("tasksUpdated", this.tasks);
+      }
+      if (unlinkedHabits.length > 0) {
+        Storage.putBatch("habits", unlinkedHabits)
+          .then(() => Storage.broadcastDataChanged("habits"))
+          .catch((err) => this.emit("storageError", err));
+        this.emit("habitsUpdated", { all: this.habits });
+      }
+      this.emit("goalsUpdated", this.goals);
+
+      if (!opts.fromHistory) {
+        const snap = structuredClone(removed);
+        this.commandHistory.push({
+          label: `Delete goal "${removed.title}"`,
+          undo: async () => { this.restoreGoal(snap, { fromHistory: true }); },
+          redo: async () => { this.deleteGoal(snap.id, { silent: true, fromHistory: true }); }
+        });
+      }
+      if (!opts.silent) {
+        this.emit("notification", { message: `Deleted goal "${removed.title}"`, type: "info" });
+      }
+      return removed;
+    }
+
+    addGoalMilestone(goalId, title, weight = 1, opts = {}) {
+      const goal = this.getGoalById(goalId);
+      const clean = String(title || "").trim();
+      if (!goal || !clean) return null;
+      const now = Date.now();
+      const ms = {
+        id: `ms_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        title: clean,
+        completed: false,
+        weight: Number(weight) > 0 ? Number(weight) : 1,
+        updatedAt: now,
+        deletedAt: null
+      };
+      const milestones = [...(goal.milestones || []), ms];
+      this.updateGoal(goal.id, { milestones }, { silent: true, fromHistory: opts.fromHistory });
+      return ms;
+    }
+
+    toggleGoalMilestone(goalId, milestoneId, opts = {}) {
+      const goal = this.getGoalById(goalId);
+      if (!goal || !Array.isArray(goal.milestones)) return null;
+      const now = Date.now();
+      const milestones = goal.milestones.map((m) =>
+        String(m.id) === String(milestoneId) ? { ...m, completed: !m.completed, updatedAt: now } : m
+      );
+      return this.updateGoal(goal.id, { milestones }, { silent: true, fromHistory: opts.fromHistory });
+    }
+
+    deleteGoalMilestone(goalId, milestoneId, opts = {}) {
+      const goal = this.getGoalById(goalId);
+      if (!goal || !Array.isArray(goal.milestones)) return null;
+      const now = Date.now();
+      const milestones = goal.milestones.map((m) =>
+        String(m.id) === String(milestoneId) ? { ...m, deletedAt: now, updatedAt: now } : m
+      );
+      return this.updateGoal(goal.id, { milestones }, { silent: true, fromHistory: opts.fromHistory });
+    }
+
+    reorderGoalMilestones(goalId, orderedIds) {
+      const goal = this.getGoalById(goalId);
+      if (!goal || !Array.isArray(goal.milestones) || !Array.isArray(orderedIds)) return null;
+      const map = new Map(goal.milestones.map((m) => [String(m.id), m]));
+      const reordered = [];
+      for (const id of orderedIds) {
+        const item = map.get(String(id));
+        if (item) {
+          reordered.push(item);
+          map.delete(String(id));
+        }
+      }
+      for (const rest of map.values()) reordered.push(rest);
+      return this.updateGoal(goal.id, { milestones: reordered }, { silent: true });
+    }
+
+    // -----------------------------------------------------------------------
     // Routines CRUD
     // -----------------------------------------------------------------------
-    addRoutineBlock(data) {
-      const routine = {
-        id: `rout_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    addRoutineBlock(data, opts = {}) {
+      const linkedTask = data.taskId != null ? this.getTaskById(data.taskId) : null;
+      const routine = Storage.normalizeRoutine({
+        id: data.id || `rout_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         title: String(data.title || "").trim(),
         startTime: data.startTime,
         endTime: data.endTime,
         category: String(data.category || "").trim(),
         color: data.color || "indigo",
         icon: String(data.icon || "").trim(),
-        days: Array.isArray(data.days) && data.days.length ? data.days : ["Mon", "Tue", "Wed", "Thu", "Fri"]
-      };
+        days: Array.isArray(data.days) && data.days.length ? data.days : ["Mon", "Tue", "Wed", "Thu", "Fri"],
+        taskId: linkedTask ? linkedTask.id : (data.taskId ?? null),
+        taskSyncId: linkedTask?.syncId || data.taskSyncId || null
+      });
       this.routines.push(routine);
       this.routineMap.set(String(routine.id), routine);
       Storage.putItem("routines", routine)
         .then(() => Storage.broadcastDataChanged("routines"))
         .catch((err) => this.emit("storageError", err));
       this.emit("routinesUpdated", this.routines);
-      this.emit("notification", { message: `Block "${routine.title}" scheduled`, type: "success" });
+      if (!opts.fromHistory) {
+        const snap = structuredClone(routine);
+        this.commandHistory.push({
+          label: `Add block "${routine.title}"`,
+          undo: async () => { this.deleteRoutineBlock(snap.id, { silent: true, fromHistory: true }); },
+          redo: async () => { this.addRoutineBlock(snap, { silent: true, fromHistory: true }); }
+        });
+      }
+      if (!opts.silent) {
+        this.emit("notification", { message: `Block "${routine.title}" scheduled`, type: "success" });
+      }
       return routine;
     }
 
-    updateRoutineBlock(id, data) {
+    updateRoutineBlock(id, data, opts = {}) {
       const key = String(id);
       const idx = this.routines.findIndex((r) => String(r.id) === key);
       if (idx === -1) return null;
-      const updated = {
+      const prev = structuredClone(this.routines[idx]);
+      const linkedTask = data.taskId != null ? this.getTaskById(data.taskId) : null;
+      const updated = Storage.normalizeRoutine({
         ...this.routines[idx],
         title: String(data.title || "").trim(),
         startTime: data.startTime,
@@ -1228,19 +2375,32 @@ document.addEventListener("DOMContentLoaded", async function () {
         category: String(data.category || "").trim(),
         color: data.color || "indigo",
         icon: String(data.icon || "").trim(),
-        days: Array.isArray(data.days) && data.days.length ? data.days : ["Mon", "Tue", "Wed", "Thu", "Fri"]
-      };
+        days: Array.isArray(data.days) && data.days.length ? data.days : ["Mon", "Tue", "Wed", "Thu", "Fri"],
+        taskId: data.taskId !== undefined ? data.taskId : prev.taskId,
+        taskSyncId: linkedTask?.syncId || (data.taskId !== undefined ? data.taskSyncId ?? null : prev.taskSyncId),
+        updatedAt: Date.now()
+      });
       this.routines[idx] = updated;
       this.routineMap.set(key, updated);
       Storage.putItem("routines", updated)
         .then(() => Storage.broadcastDataChanged("routines"))
         .catch((err) => this.emit("storageError", err));
       this.emit("routinesUpdated", this.routines);
-      this.emit("notification", { message: "Block updated", type: "success" });
+      if (!opts.fromHistory) {
+        const nextSnap = structuredClone(updated);
+        this.commandHistory.push({
+          label: `Update block "${updated.title}"`,
+          undo: async () => { this.updateRoutineBlock(prev.id, prev, { silent: true, fromHistory: true }); },
+          redo: async () => { this.updateRoutineBlock(nextSnap.id, nextSnap, { silent: true, fromHistory: true }); }
+        });
+      }
+      if (!opts.silent) {
+        this.emit("notification", { message: "Block updated", type: "success" });
+      }
       return updated;
     }
 
-    deleteRoutineBlock(id) {
+    deleteRoutineBlock(id, opts = {}) {
       const key = String(id);
       const removed = this.routineMap.get(key);
       this.routineMap.delete(key);
@@ -1249,7 +2409,15 @@ document.addEventListener("DOMContentLoaded", async function () {
         .then(() => Storage.broadcastDataChanged("routines"))
         .catch((err) => this.emit("storageError", err));
       this.emit("routinesUpdated", this.routines);
-      if (removed) {
+      if (removed && !opts.fromHistory) {
+        const snap = structuredClone(removed);
+        this.commandHistory.push({
+          label: `Remove block "${removed.title}"`,
+          undo: async () => { this.addRoutineBlock(snap, { silent: true, fromHistory: true }); },
+          redo: async () => { this.deleteRoutineBlock(snap.id, { silent: true, fromHistory: true }); }
+        });
+      }
+      if (removed && !opts.silent) {
         this.emit("notification", { message: `Removed "${removed.title}"`, type: "info" });
       }
     }
@@ -1278,52 +2446,88 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     // -----------------------------------------------------------------------
-    // Habits & Streaks (with 1 Weekly Grace Shield + Minimal Boot Writes)
+    // Habits & Streaks (1 Weekly Grace Shield, Custom Schedules, Exact Max)
     // -----------------------------------------------------------------------
-    addHabit(title, category = "", color = "indigo") {
+    addHabit(title, category = "", color = "indigo", extra = {}, opts = {}) {
       const clean = String(title || "").trim();
       if (!clean) return null;
-      const habit = {
-        id: `hab_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      const habit = Storage.normalizeHabit({
+        id: extra.id || `hab_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         title: clean,
         category: String(category || "").trim(),
-        color,
-        streak: 0,
-        maxStreak: 0,
-        history: {},
-        createdAt: new Date().toISOString()
-      };
+        color: color || "indigo",
+        goalId: typeof extra.goalId === "string" ? extra.goalId : "",
+        scheduleType: extra.scheduleType || "daily",
+        scheduleDays: Array.isArray(extra.scheduleDays) ? extra.scheduleDays : [],
+        weeklyTarget: extra.weeklyTarget || 3,
+        graceBridgedDates: Array.isArray(extra.graceBridgedDates) ? extra.graceBridgedDates : [],
+        streak: extra.streak || 0,
+        maxStreak: extra.maxStreak || 0,
+        graceProtected: Boolean(extra.graceProtected),
+        history: extra.history || {},
+        historyFt: extra.historyFt || {},
+        createdAt: extra.createdAt || new Date().toISOString()
+      });
       this.habits.push(habit);
       this.habitMap.set(String(habit.id), habit);
       Storage.putItem("habits", habit)
         .then(() => Storage.broadcastDataChanged("habits"))
         .catch((err) => this.emit("storageError", err));
       this.emit("habitsUpdated", { habit, all: this.habits });
-      this.emit("notification", { message: `Habit "${habit.title}" added`, type: "success" });
+      if (habit.goalId) this.emit("goalsUpdated", this.goals);
+      if (!opts.fromHistory) {
+        const snap = structuredClone(habit);
+        this.commandHistory.push({
+          label: `Add habit "${habit.title}"`,
+          undo: async () => { this.deleteHabit(snap.id, { silent: true, fromHistory: true }); },
+          redo: async () => { this.addHabit(snap.title, snap.category, snap.color, snap, { silent: true, fromHistory: true }); }
+        });
+      }
+      if (!opts.silent) {
+        this.emit("notification", { message: `Habit "${habit.title}" added`, type: "success" });
+      }
       return habit;
     }
 
-    updateHabit(id, data) {
+    updateHabit(id, data, opts = {}) {
       const key = String(id);
       const idx = this.habits.findIndex((h) => String(h.id) === key);
       if (idx === -1) return null;
-      const updated = {
-        ...this.habits[idx],
-        title: String(data.title || "").trim(),
-        category: String(data.category || "").trim(),
-        color: data.color || "indigo"
-      };
+      const prev = structuredClone(this.habits[idx]);
+      const updated = Storage.normalizeHabit({
+        ...prev,
+        title: data.title !== undefined ? String(data.title || "").trim() : prev.title,
+        category: data.category !== undefined ? String(data.category || "").trim() : prev.category,
+        color: data.color || prev.color || "indigo",
+        goalId: data.goalId !== undefined ? String(data.goalId || "") : (prev.goalId || ""),
+        scheduleType: data.scheduleType || prev.scheduleType || "daily",
+        scheduleDays: data.scheduleDays !== undefined ? data.scheduleDays : (prev.scheduleDays || []),
+        weeklyTarget: data.weeklyTarget !== undefined ? data.weeklyTarget : (prev.weeklyTarget || 3),
+        updatedAt: Date.now()
+      });
+      this.recalculateHabitStreaks(updated, { recomputeMax: true });
       this.habits[idx] = updated;
       this.habitMap.set(key, updated);
       Storage.putItem("habits", updated)
         .then(() => Storage.broadcastDataChanged("habits"))
         .catch((err) => this.emit("storageError", err));
       this.emit("habitsUpdated", { habit: updated, all: this.habits });
-      this.emit("notification", { message: `Habit "${updated.title}" updated`, type: "success" });
+      if (prev.goalId !== updated.goalId) this.emit("goalsUpdated", this.goals);
+      if (!opts.fromHistory) {
+        const nextSnap = structuredClone(updated);
+        this.commandHistory.push({
+          label: `Update habit "${updated.title}"`,
+          undo: async () => { this.updateHabit(prev.id, prev, { silent: true, fromHistory: true }); },
+          redo: async () => { this.updateHabit(nextSnap.id, nextSnap, { silent: true, fromHistory: true }); }
+        });
+      }
+      if (!opts.silent) {
+        this.emit("notification", { message: `Habit "${updated.title}" updated`, type: "success" });
+      }
       return updated;
     }
 
-    deleteHabit(id) {
+    deleteHabit(id, opts = {}) {
       const key = String(id);
       const removed = this.habitMap.get(key);
       this.habitMap.delete(key);
@@ -1332,15 +2536,25 @@ document.addEventListener("DOMContentLoaded", async function () {
         .then(() => Storage.broadcastDataChanged("habits"))
         .catch((err) => this.emit("storageError", err));
       this.emit("habitsUpdated", { deletedId: id, all: this.habits });
-      if (removed) {
+      if (removed?.goalId) this.emit("goalsUpdated", this.goals);
+      if (removed && !opts.fromHistory) {
+        const snap = structuredClone(removed);
+        this.commandHistory.push({
+          label: `Delete habit "${removed.title}"`,
+          undo: async () => { this.addHabit(snap.title, snap.category, snap.color, snap, { silent: true, fromHistory: true }); },
+          redo: async () => { this.deleteHabit(snap.id, { silent: true, fromHistory: true }); }
+        });
+      }
+      if (removed && !opts.silent) {
         this.emit("notification", { message: `Removed "${removed.title}"`, type: "info" });
       }
     }
 
-    toggleHabitCompletion(id, dateStr) {
+    toggleHabitCompletion(id, dateStr, opts = {}) {
       const habit = this.habitMap.get(String(id));
       if (!habit) return;
       if (!habit.history) habit.history = {};
+      if (!habit.historyFt) habit.historyFt = {};
 
       const todayStr = getLocalDateString();
       if (dateStr > todayStr) {
@@ -1349,10 +2563,17 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       const nextVal = !habit.history[dateStr];
-      if (nextVal) habit.history[dateStr] = true;
-      else delete habit.history[dateStr];
+      const nowHlc = Date.now();
+      const devId = this.syncDeviceId || "local";
+      if (nextVal) {
+        habit.history[dateStr] = true;
+        habit.historyFt[dateStr] = [nowHlc, devId];
+      } else {
+        delete habit.history[dateStr];
+        habit.historyFt[dateStr] = [nowHlc, devId];
+      }
 
-      this.recalculateHabitStreaks(habit);
+      this.recalculateHabitStreaks(habit, { recomputeMax: !nextVal });
       this.awardXP(nextVal ? 25 : -25);
 
       Storage.putItem("habits", habit)
@@ -1360,64 +2581,211 @@ document.addEventListener("DOMContentLoaded", async function () {
         .catch((err) => this.emit("storageError", err));
 
       this.emit("habitsUpdated", { habitId: habit.id, habit, dateStr, all: this.habits });
+      if (habit.goalId) this.emit("goalsUpdated", this.goals);
 
-      if (nextVal) {
+      if (!opts.fromHistory) {
+        this.commandHistory.push({
+          label: `${nextVal ? "Check" : "Uncheck"} "${habit.title}"`,
+          undo: async () => { this.toggleHabitCompletion(habit.id, dateStr, { fromHistory: true, silent: true }); },
+          redo: async () => { this.toggleHabitCompletion(habit.id, dateStr, { fromHistory: true, silent: true }); }
+        });
+      }
+
+      if (nextVal && !opts.silent) {
         SoundEffects.playCompletionChime();
-        this.emit("celebrate", { elementId: `habit_checkbox_${habit.id}_${dateStr}` });
-        this.emit("notification", { message: `"${habit.title}" checked (+25 XP)`, type: "success" });
+        this.emit("celebrate", {
+          habitId: habit.id,
+          habitDate: dateStr,
+          elementId: `today_habit_checkbox_${habit.id}_${dateStr}`
+        });
+        const coachVoice = this.personalityProfile?.coachVoice || "stoic";
+        this.emit("notification", {
+          message: formatCoachCopy(coachVoice, "habitComplete", { title: habit.title }),
+          type: "success"
+        });
       }
     }
 
-    recalculateHabitStreaks(habit) {
+    recalculateHabitStreaks(habit, opts = {}) {
       const prevStreak = habit.streak || 0;
       const prevMax = habit.maxStreak || 0;
+      const prevGrace = Boolean(habit.graceProtected);
       const history = habit.history || {};
+      const todayStr = getLocalDateString();
+      const cutoff30 = shiftLocalDateDays(todayStr, -30);
+
+      const prevBridged = Array.isArray(habit.graceBridgedDates) ? [...habit.graceBridgedDates] : [];
+      habit.graceBridgedDates = prevBridged.filter((d) => typeof d === "string" && d >= cutoff30);
 
       const sortedDates = Object.keys(history)
         .filter((d) => history[d] === true)
-        .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)); // Lexicographic YYYY-MM-DD desc
+        .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
 
       if (sortedDates.length === 0) {
         habit.streak = 0;
-        return prevStreak !== 0;
+        habit.graceProtected = false;
+        if (opts.recomputeMax) habit.maxStreak = 0;
+        return prevStreak !== 0 || prevGrace !== false || habit.maxStreak !== prevMax;
       }
 
-      const todayStr = getLocalDateString();
-      const yesterdayStr = getNDaysFromNow(-1);
-      const twoDaysAgoStr = getNDaysFromNow(-2);
-      const latestDate = sortedDates[0];
+      const scheduleType = habit.scheduleType || "daily";
 
-      let graceApplied = false;
-      if (latestDate !== todayStr && latestDate !== yesterdayStr) {
-        // 1 Weekly Grace Shield protects streak across a single missed day
-        if (latestDate === twoDaysAgoStr && !this.graceShieldUsed) {
-          graceApplied = true;
+      if (scheduleType === "weekly_target") {
+        const target = Math.min(7, Math.max(1, Number(habit.weeklyTarget) || 3));
+        const weekCounts = new Map();
+        for (let i = 0; i < sortedDates.length; i++) {
+          const wk = getISOWeekKey(parseLocalDate(sortedDates[i]));
+          weekCounts.set(wk, (weekCounts.get(wk) || 0) + 1);
+        }
+        let streakWeeks = 0;
+        let cursorDate = parseLocalDate(todayStr);
+        const thisWk = getISOWeekKey(cursorDate);
+        if ((weekCounts.get(thisWk) || 0) >= target) {
+          streakWeeks = 1;
+          cursorDate.setDate(cursorDate.getDate() - 7);
+          while ((weekCounts.get(getISOWeekKey(cursorDate)) || 0) >= target && streakWeeks < 520) {
+            streakWeeks += 1;
+            cursorDate.setDate(cursorDate.getDate() - 7);
+          }
         } else {
-          habit.streak = 0;
-          return prevStreak !== 0;
+          cursorDate.setDate(cursorDate.getDate() - 7);
+          while ((weekCounts.get(getISOWeekKey(cursorDate)) || 0) >= target && streakWeeks < 520) {
+            streakWeeks += 1;
+            cursorDate.setDate(cursorDate.getDate() - 7);
+          }
+        }
+        habit.streak = streakWeeks;
+        habit.graceProtected = false;
+        if (opts.recomputeMax) {
+          // Compute max consecutive weeks meeting target across all weeks in history
+          const allWeeks = Array.from(weekCounts.keys()).sort();
+          let best = streakWeeks;
+          if (allWeeks.length > 0) {
+            const oldestDate = parseLocalDate(sortedDates[sortedDates.length - 1]);
+            const newestDate = parseLocalDate(todayStr);
+            let run = 0;
+            const scan = new Date(oldestDate.getTime());
+            while (scan <= newestDate) {
+              const wk = getISOWeekKey(scan);
+              if ((weekCounts.get(wk) || 0) >= target) {
+                run += 1;
+                if (run > best) best = run;
+              } else {
+                run = 0;
+              }
+              scan.setDate(scan.getDate() + 7);
+            }
+          }
+          habit.maxStreak = best;
+        } else if (habit.streak > (habit.maxStreak || 0)) {
+          habit.maxStreak = habit.streak;
+        }
+        return habit.streak !== prevStreak || habit.maxStreak !== prevMax || prevGrace !== false;
+      }
+
+      // Schedule-aware streak calculation for daily / weekdays / custom_days
+      const bridgedSet = new Set(habit.graceBridgedDates);
+      const oldestDate = sortedDates[sortedDates.length - 1];
+      let graceApplied = false;
+
+      // Determine starting date to walk backward from
+      let checkDate = todayStr;
+      if (history[todayStr] !== true) {
+        const lastExpected = isHabitScheduledOnDate(habit, todayStr)
+          ? getPreviousScheduledDate(habit, todayStr)
+          : getPreviousScheduledDate(habit, todayStr);
+        if (history[lastExpected] === true) {
+          checkDate = lastExpected;
+        } else {
+          // Missed `lastExpected` — check if Grace Shield bridges this single missed scheduled day
+          const beforeLastExpected = getPreviousScheduledDate(habit, lastExpected);
+          const canUseExistingBridge = bridgedSet.has(lastExpected);
+          const sameWeekAsShield = !this.graceShieldWeek || getISOWeekKey(parseLocalDate(lastExpected)) === this.graceShieldWeek;
+          const canConsumeNewShield = !this.graceShieldUsed && sameWeekAsShield && beforeLastExpected && history[beforeLastExpected] === true;
+
+          if (canUseExistingBridge || canConsumeNewShield) {
+            graceApplied = true;
+            if (!canUseExistingBridge) {
+              bridgedSet.add(lastExpected);
+              habit.graceBridgedDates = Array.from(bridgedSet);
+              this.graceShieldUsed = true;
+              const weekKey = this.graceShieldWeek || getISOWeekKey();
+              this.graceShieldWeek = weekKey;
+              Storage.putBatch("preferences", [
+                { key: "grace_shield_week", value: weekKey },
+                { key: "grace_shield_used", value: true }
+              ])
+                .then(() => Storage.broadcastDataChanged("preferences"))
+                .catch(() => {});
+            }
+            checkDate = beforeLastExpected;
+          } else {
+            habit.streak = 0;
+            habit.graceProtected = false;
+            if (opts.recomputeMax) {
+              habit.maxStreak = this._computeHistoricalHabitMaxStreak(habit, sortedDates, bridgedSet);
+            }
+            return prevStreak !== 0 || prevGrace !== false || habit.maxStreak !== prevMax;
+          }
         }
       }
 
-      let currentStreak = 1;
-      let checkMs = parseLocalDate(latestDate).getTime();
-
-      for (let i = 1; i < sortedDates.length; i++) {
-        const prevMs = parseLocalDate(sortedDates[i]).getTime();
-        const diffDays = Math.round((checkMs - prevMs) / 86400000);
-        if (diffDays === 1) {
+      let currentStreak = 0;
+      let walkDate = checkDate;
+      let guard = 0;
+      while (walkDate >= oldestDate && guard < 3650) {
+        guard += 1;
+        if (history[walkDate] === true) {
           currentStreak += 1;
-          checkMs = prevMs;
-        } else if (diffDays > 1) {
-          break;
+        } else if (isHabitScheduledOnDate(habit, walkDate)) {
+          if (bridgedSet.has(walkDate)) {
+            graceApplied = true;
+          } else {
+            break;
+          }
         }
+        walkDate = shiftLocalDateDays(walkDate, -1);
       }
 
       habit.streak = currentStreak;
       habit.graceProtected = graceApplied;
-      if (habit.streak > (habit.maxStreak || 0)) {
+
+      if (opts.recomputeMax) {
+        habit.maxStreak = Math.max(currentStreak, this._computeHistoricalHabitMaxStreak(habit, sortedDates, bridgedSet));
+      } else if (habit.streak > (habit.maxStreak || 0)) {
         habit.maxStreak = habit.streak;
       }
-      return habit.streak !== prevStreak || habit.maxStreak !== prevMax;
+
+      return (
+        habit.streak !== prevStreak ||
+        habit.maxStreak !== prevMax ||
+        Boolean(habit.graceProtected) !== prevGrace ||
+        habit.graceBridgedDates.length !== prevBridged.length
+      );
+    }
+
+    _computeHistoricalHabitMaxStreak(habit, sortedDates, bridgedSet) {
+      if (!sortedDates || sortedDates.length === 0) return 0;
+      const history = habit.history || {};
+      const oldest = sortedDates[sortedDates.length - 1];
+      const newest = sortedDates[0];
+      let best = 0;
+      let run = 0;
+      let d = oldest;
+      let guard = 0;
+      while (d <= newest && guard < 3650) {
+        guard += 1;
+        if (history[d] === true) {
+          run += 1;
+          if (run > best) best = run;
+        } else if (isHabitScheduledOnDate(habit, d)) {
+          if (!bridgedSet.has(d)) {
+            run = 0;
+          }
+        }
+        d = shiftLocalDateDays(d, 1);
+      }
+      return best;
     }
 
     async verifyHabitsStreaksOnBoot() {
@@ -1459,8 +2827,21 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     // -----------------------------------------------------------------------
-    // Persistent Background Focus Timer Engine (#13 Contract)
+    // Persistent Background Focus Timer Engine (#13 + Runtime Prefs Contract)
     // -----------------------------------------------------------------------
+    getConfiguredMinutes(mode) {
+      const p = this.timerPrefs || {};
+      if (mode === "pomodoro") return Math.min(180, Math.max(1, parseInt(p.pomodoroMin, 10) || 25));
+      if (mode === "shortBreak") return Math.min(60, Math.max(1, parseInt(p.shortBreakMin, 10) || 5));
+      if (mode === "longBreak") return Math.min(90, Math.max(1, parseInt(p.longBreakMin, 10) || 15));
+      return 0;
+    }
+
+    getDefaultDurationForMode(mode) {
+      if (mode === "stopwatch") return 0;
+      return this.getConfiguredMinutes(mode) * 60;
+    }
+
     async syncTimerFromBackground() {
       const res = await sendExtensionMessage({ type: "TIMER_GET_STATE" });
       if (res && res.success && res.state) {
@@ -1487,6 +2868,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         ...state,
         duration: this._computeLiveDuration(state)
       };
+      if (state.savedFocusTaskId !== undefined) this.savedFocusTaskId = state.savedFocusTaskId;
+      if (state.savedFocusTaskTitle !== undefined) this.savedFocusTaskTitle = state.savedFocusTaskTitle;
 
       if (this.timer.isRunning) {
         this._ensureLocalTickLoop();
@@ -1519,6 +2902,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     async _drainTimerCompletions(completions) {
       if (!Array.isArray(completions) || completions.length === 0) return;
       const ackIds = [];
+      const coachVoice = this.personalityProfile?.coachVoice || "stoic";
       for (let i = 0; i < completions.length; i++) {
         const ev = completions[i];
         if (!ev?.id) continue;
@@ -1527,7 +2911,10 @@ document.addEventListener("DOMContentLoaded", async function () {
             this.awardXP(100);
             Storage.broadcastDataChanged("tasks");
             await this.reloadStoreSlice("tasks");
-            this.emit("notification", { message: `Logged ${ev.minutes || 25}m focus (+100 XP)`, type: "success" });
+            this.emit("notification", {
+              message: formatCoachCopy(coachVoice, "focusLogged", { minutes: ev.minutes || 25 }),
+              type: "success"
+            });
           }
           ackIds.push(ev.id);
         } catch (err) {
@@ -1556,21 +2943,67 @@ document.addEventListener("DOMContentLoaded", async function () {
       Storage.broadcastSync("TIMER_SYNC", { state: this.timer });
     }
 
+    async setCustomDuration(seconds) {
+      if (this.timer.isRunning || this.timer.type === "stopwatch") return false;
+      const clamped = Math.min(10800, Math.max(60, Math.round(Number(seconds) || 60)));
+      this.timer.duration = clamped;
+      this.timer.totalDuration = clamped;
+      this.timer.customDuration = clamped;
+      this.emit("timerStateChanged", this.timer);
+
+      if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+        const res = await sendExtensionMessage({
+          type: "TIMER_SET_DURATION",
+          payload: { mode: this.timer.type, durationSec: clamped }
+        });
+        if (res?.success && res.state) {
+          this._applyRemoteTimerState(res.state);
+        }
+      } else {
+        this._mirrorTimerStateLocal();
+      }
+      return true;
+    }
+
     async startTimer(taskId = null, options = {}) {
       if (this.timerStarting) return false;
       this.timerStarting = true;
-      const mode = options.mode || this.timer.type;
-      const defaults = { pomodoro: 1500, shortBreak: 300, longBreak: 900, stopwatch: 0 };
+
+      let mode = options.mode || this.timer.type;
+      let durationSec = options.durationSec;
+      const isMicroStart = Boolean(options.isMicroStart);
+
       const linkedId = taskId ?? this.timer.activeTaskId;
-      const taskTitle = taskId == null ? this.timer.activeTaskTitle : this.getTaskById(taskId)?.title || "";
-      const durationSec = options.durationSec ?? (mode === this.timer.type
-        ? this.timer.duration
-        : defaults[mode]);
+      const resolvedTask = linkedId != null ? this.getTaskById(linkedId) : null;
+      const taskTitle = taskId == null
+        ? (resolvedTask ? resolvedTask.title : this.timer.activeTaskTitle)
+        : (resolvedTask ? resolvedTask.title : "");
+
+      if (taskId != null && durationSec == null) {
+        const isSwitchingTask = String(taskId) !== String(this.timer.activeTaskId);
+        const isAtIdleDefault = this.timer.type === "pomodoro" && (this.timer.duration <= 0 || this.timer.duration === this.timer.totalDuration);
+        if (isSwitchingTask || isAtIdleDefault) {
+          mode = options.mode || "pomodoro";
+          const estMins = Math.max(1, parseInt(resolvedTask?.estimatedDuration, 10) || this.getConfiguredMinutes("pomodoro"));
+          durationSec = estMins * 60;
+        } else {
+          durationSec = this.timer.duration;
+        }
+      }
+
+      if (durationSec == null) {
+        if (mode === this.timer.type) {
+          durationSec = this.timer.duration > 0 ? this.timer.duration : this.getDefaultDurationForMode(mode);
+        } else {
+          durationSec = this.getDefaultDurationForMode(mode);
+        }
+      }
+
       if (typeof chrome !== "undefined" && chrome.runtime?.id) {
         try {
           const res = await sendExtensionMessage({
             type: "TIMER_START",
-            payload: { mode, durationSec, taskId: linkedId, taskTitle }
+            payload: { mode, durationSec, taskId: linkedId, taskTitle, isMicroStart }
           });
           if (!res?.success || !res.state) {
             this.emit("notification", { message: res?.error || "Could not start the focus timer", type: "error" });
@@ -1585,16 +3018,16 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.timerStarting = false;
       const modeChanged = this.timer.type !== mode;
       this.timer.type = mode;
+      this.timer.isMicroStart = isMicroStart;
       if (Number.isFinite(durationSec)) this.timer.duration = durationSec;
-      if (mode !== "stopwatch" && this.timer.duration <= 0) this.timer.duration = defaults[mode];
+      if (mode !== "stopwatch" && this.timer.duration <= 0) this.timer.duration = this.getDefaultDurationForMode(mode);
       if (options.durationSec !== undefined || modeChanged || !this.timer.totalDuration) {
         this.timer.totalDuration = this.timer.duration;
       }
       this.stopAlarm(true);
       if (taskId !== null && taskId !== undefined) {
         this.timer.activeTaskId = taskId;
-        const linked = this.getTaskById(taskId);
-        this.timer.activeTaskTitle = linked ? linked.title : "";
+        this.timer.activeTaskTitle = resolvedTask ? resolvedTask.title : "";
       }
       this.timer.isRunning = true;
       this.timer.alarmActive = false;
@@ -1623,14 +3056,21 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.emit("timerStateChanged", this.timer);
 
       sendExtensionMessage({ type: "TIMER_PAUSE" }).then((res) => {
-        if (!res) this._mirrorTimerStateLocal();
+        if (res?.success && res.state) this._applyRemoteTimerState(res.state);
+        else if (!res) this._mirrorTimerStateLocal();
       });
     }
 
     resetTimer() {
+      const wasStopwatch = this.timer.type === "stopwatch";
+      const liveElapsed = wasStopwatch ? this._computeLiveDuration(this.timer) : 0;
+      const prevTaskId = this.timer.activeTaskId;
+
       this.stopAlarm(true);
       this.timer.isRunning = false;
       this.timer.alarmActive = false;
+      this.timer.customDuration = null;
+      this.timer.isMicroStart = false;
       this._clearLocalTickLoop();
       this.timer.targetEndTime = null;
       this.timer.stopwatchStartTime = null;
@@ -1639,30 +3079,44 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.setTimerDuration();
       this.emit("timerStateChanged", this.timer);
 
-      sendExtensionMessage({
-        type: "TIMER_RESET",
-        payload: { mode: this.timer.type, durationSec: this.timer.duration, clearTask: true }
-      }).then((res) => {
-        if (!res) this._mirrorTimerStateLocal();
-      });
+      if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+        sendExtensionMessage({
+          type: "TIMER_RESET",
+          payload: { mode: this.timer.type, durationSec: this.timer.duration, clearTask: true }
+        }).then((res) => {
+          if (res?.success && res.state) {
+            this._applyRemoteTimerState(res.state);
+          }
+          if (res?.completedEvent) {
+            void this._drainTimerCompletions([res.completedEvent]);
+          }
+        });
+      } else {
+        if (wasStopwatch && liveElapsed >= 60) {
+          const mins = Math.max(1, Math.round(liveElapsed / 60));
+          this.logFocusSession(prevTaskId || "general_focus", mins);
+        }
+        this._mirrorTimerStateLocal();
+      }
     }
 
     restartTimer() {
       const activeId = this.timer.activeTaskId;
+      const keepDuration = this.timer.type === "stopwatch"
+        ? 0
+        : (this.timer.customDuration || this.timer.totalDuration || this.getDefaultDurationForMode(this.timer.type));
       this.stopAlarm(true);
       this.timer.isRunning = false;
       this._clearLocalTickLoop();
       this.timer.targetEndTime = null;
       this.timer.stopwatchStartTime = null;
-      this.setTimerDuration();
-      this.startTimer(activeId);
+      this.timer.duration = keepDuration;
+      this.timer.totalDuration = keepDuration;
+      this.startTimer(activeId, { mode: this.timer.type, durationSec: keepDuration, isMicroStart: this.timer.isMicroStart });
     }
 
     setTimerDuration() {
-      if (this.timer.type === "pomodoro") this.timer.duration = 25 * 60;
-      else if (this.timer.type === "shortBreak") this.timer.duration = 5 * 60;
-      else if (this.timer.type === "longBreak") this.timer.duration = 15 * 60;
-      else if (this.timer.type === "stopwatch") this.timer.duration = 0;
+      this.timer.duration = this.getDefaultDurationForMode(this.timer.type);
       this.timer.totalDuration = this.timer.duration;
     }
 
@@ -1672,41 +3126,70 @@ document.addEventListener("DOMContentLoaded", async function () {
         return;
       }
       this.timer.type = type;
+      this.timer.customDuration = null;
       this.resetTimer();
     }
 
-    skipTimerInterval(autoStart = true) {
+    skipTimerInterval(autoStart = false) {
       const wasRunning = this.timer.isRunning;
       const currentTaskId = this.timer.activeTaskId;
+      const currentTaskTitle = this.timer.activeTaskTitle;
       this._clearLocalTickLoop();
       this.timer.isRunning = false;
+      this.timer.customDuration = null;
+      this.timer.isMicroStart = false;
 
+      let restoreId = null;
+      let restoreTitle = "";
       if (this.timer.type === "pomodoro") {
         this.savedFocusTaskId = currentTaskId;
-        this.timer.type = "shortBreak";
+        this.savedFocusTaskTitle = currentTaskTitle;
+        this.timer.type = (this.timer.completedSessions || 0) >= 4 ? "longBreak" : "shortBreak";
         this.setTimerDuration();
-        this.emit("notification", { message: "Focus skipped · Break ready", type: "info" });
+        this.timer.activeTaskId = null;
+        this.timer.activeTaskTitle = "";
+        this.emit("notification", { message: `Focus skipped · ${this.timer.type === "longBreak" ? "Long" : "Short"} break ready`, type: "info" });
       } else {
-        const restoreId = currentTaskId || this.savedFocusTaskId;
+        restoreId = currentTaskId || this.savedFocusTaskId || null;
+        restoreTitle = currentTaskTitle || this.savedFocusTaskTitle || (restoreId ? (this.getTaskById(restoreId)?.title || "") : "");
         this.timer.type = "pomodoro";
         this.setTimerDuration();
-        if (restoreId) this.timer.activeTaskId = restoreId;
+        this.timer.activeTaskId = restoreId;
+        this.timer.activeTaskTitle = restoreTitle;
         this.emit("notification", { message: "Break skipped · Focus ready", type: "info" });
       }
 
+      const shouldAutoStart = Boolean(wasRunning && autoStart);
       sendExtensionMessage({
         type: "TIMER_SKIP",
-        payload: { autoStart: Boolean(wasRunning || autoStart) }
+        payload: { autoStart: shouldAutoStart, taskId: restoreId, taskTitle: restoreTitle }
       }).then((res) => {
         if (res && res.state) {
           this._applyRemoteTimerState(res.state);
-        } else if (wasRunning || autoStart) {
+        } else if (shouldAutoStart) {
           this.startTimer(this.timer.activeTaskId);
         } else {
           this._mirrorTimerStateLocal();
           this.emit("timerStateChanged", this.timer);
         }
       });
+    }
+
+    async snoozeTimerAlarm(minutes = 5) {
+      const mins = Math.max(1, Math.min(60, Number(minutes) || 5));
+      this.stopAlarm(true);
+      if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+        const res = await sendExtensionMessage({
+          type: "TIMER_SNOOZE",
+          payload: { minutes: mins }
+        });
+        if (res?.success && res.state) {
+          this._applyRemoteTimerState(res.state);
+          return true;
+        }
+      }
+      await this.startTimer(null, { mode: this.timer.type || "pomodoro", durationSec: mins * 60 });
+      return true;
     }
 
     tickTimer() {
@@ -1736,9 +3219,12 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     timerComplete() {
       const completedType = this.timer.type;
+      const wasMicroStart = Boolean(this.timer.isMicroStart);
       this._clearLocalTickLoop();
       this.timer.isRunning = false;
       this.timer.targetEndTime = null;
+      this.timer.customDuration = null;
+      this.timer.isMicroStart = false;
 
       NotificationService.send(
         "Session Complete",
@@ -1751,29 +3237,43 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       if (completedType === "pomodoro") {
-        const minutes = Math.round((this.timer.totalDuration || 1500) / 60) || 25;
+        const minutes = Math.max(1, Math.round((this.timer.totalDuration || 1500) / 60));
         this.logFocusSession(this.timer.activeTaskId || "general_focus", minutes);
-        this.timer.completedSessions = (this.timer.completedSessions || 0) + 1;
+        if (!wasMicroStart) {
+          this.timer.completedSessions = (this.timer.completedSessions || 0) + 1;
+        }
       }
 
-      this.playAlarmLoop();
-
       if (completedType === "pomodoro") {
+        this.savedFocusTaskId = this.timer.activeTaskId;
+        this.savedFocusTaskTitle = this.timer.activeTaskTitle;
         if (this.timer.completedSessions >= 4) {
           this.timer.type = "longBreak";
           this.timer.completedSessions = 0;
         } else {
           this.timer.type = "shortBreak";
         }
+        this.timer.activeTaskId = null;
+        this.timer.activeTaskTitle = "";
       } else {
         this.timer.type = "pomodoro";
+        this.timer.activeTaskId = this.savedFocusTaskId || null;
+        this.timer.activeTaskTitle = this.savedFocusTaskTitle || "";
       }
 
-      this.timer.activeTaskId = null;
-      this.timer.activeTaskTitle = "";
       this.setTimerDuration();
-      this._mirrorTimerStateLocal();
-      this.emit("timerStateChanged", this.timer);
+      const shouldAutoStart = completedType === "pomodoro"
+        ? Boolean(this.timerPrefs.autoStartBreaks)
+        : Boolean(this.timerPrefs.autoStartFocus);
+
+      if (shouldAutoStart) {
+        SoundEffects.playCompletionChime();
+        void this.startTimer(this.timer.activeTaskId, { mode: this.timer.type, durationSec: this.timer.duration });
+      } else {
+        this.playAlarmLoop();
+        this._mirrorTimerStateLocal();
+        this.emit("timerStateChanged", this.timer);
+      }
       this.emit("timerComplete", this.timer);
     }
 
@@ -1796,13 +3296,21 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       if (!task) return;
+      const completionId = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+        ? crypto.randomUUID()
+        : `fs_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const focusSessions = [...(task.focusSessions || []), {
+        completionId,
         startTime: completedAtISO,
         duration: Number(minutes) || 25
       }];
       this.awardXP(100);
       this.updateTask(task.id, { focusSessions }, { silent: true });
-      this.emit("notification", { message: `Logged ${minutes}m focus on "${task.title}" (+100 XP)`, type: "success" });
+      const coachVoice = this.personalityProfile?.coachVoice || "stoic";
+      this.emit("notification", {
+        message: formatCoachCopy(coachVoice, "focusLogged", { minutes }),
+        type: "success"
+      });
     }
 
     playAlarmLoop() {
@@ -1810,6 +3318,11 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.isAlarmActive = true;
       this.timer.alarmActive = true;
       this.emit("alarmStateChanged", true);
+
+      // In extension mode, offscreen.js plays the alarm loop so open panels never double-play.
+      if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+        return;
+      }
 
       if (this.alarmSound === "steady_ascent") {
         try {
@@ -1827,11 +3340,18 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
     }
 
-    playDefaultBeeps() {
+    async playDefaultBeeps() {
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return;
+        if (this.audioCtx) {
+          try { await this.audioCtx.close(); } catch (_) {}
+          this.audioCtx = null;
+        }
         this.audioCtx = new AudioCtx();
+        if (this.audioCtx.state === "suspended") {
+          await this.audioCtx.resume().catch(() => {});
+        }
 
         const playBeep = () => {
           if (!this.isAlarmActive || !this.audioCtx) return;
@@ -1906,24 +3426,86 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     setAlarmSound(sound) {
       this.alarmSound = sound;
+      Storage.setExtensionLocal("aurora_alarm_sound", sound).catch(() => {});
       Storage.savePreference("alarm_sound", sound).then(() => Storage.broadcastDataChanged("preferences")).catch(() => {});
       this.emit("preferenceChanged", { alarmSound: sound });
     }
 
     setSidebarCollapsed(collapsed) {
       this.sidebarCollapsed = Boolean(collapsed);
-      Storage.savePreference("sidebar_collapsed", this.sidebarCollapsed).catch(() => {});
+      Storage.savePreference("sidebar_collapsed", this.sidebarCollapsed).then(() => Storage.broadcastDataChanged("preferences")).catch(() => {});
       this.emit("sidebarToggled", this.sidebarCollapsed);
     }
 
     setNotificationsEnabled(enabled) {
       this.notificationsEnabled = Boolean(enabled);
       this.bannerDismissed = true;
+      Storage.setExtensionLocal("aurora_notifications_enabled", this.notificationsEnabled).catch(() => {});
       Storage.putBatch("preferences", [
         { key: "notifications_enabled", value: this.notificationsEnabled },
         { key: "banner_dismissed", value: true }
-      ]).catch(() => {});
+      ])
+        .then(() => Storage.broadcastDataChanged("preferences"))
+        .catch(() => {});
       this.emit("preferenceChanged", { notificationsEnabled: this.notificationsEnabled });
+    }
+
+    dismissNotificationBanner() {
+      this.bannerDismissed = true;
+      Storage.savePreference("banner_dismissed", true).then(() => Storage.broadcastDataChanged("preferences")).catch(() => {});
+      this.emit("preferenceChanged", { bannerDismissed: true });
+    }
+
+    setTimerPrefs(nextPrefs) {
+      const merged = {
+        ...this.timerPrefs,
+        ...(nextPrefs && typeof nextPrefs === "object" ? nextPrefs : {})
+      };
+      merged.pomodoroMin = Math.min(180, Math.max(1, parseInt(merged.pomodoroMin, 10) || 25));
+      merged.shortBreakMin = Math.min(60, Math.max(1, parseInt(merged.shortBreakMin, 10) || 5));
+      merged.longBreakMin = Math.min(90, Math.max(1, parseInt(merged.longBreakMin, 10) || 15));
+      merged.autoStartBreaks = Boolean(merged.autoStartBreaks);
+      merged.autoStartFocus = Boolean(merged.autoStartFocus);
+
+      this.timerPrefs = merged;
+      Storage.setExtensionLocal("aurora_timer_prefs", merged).catch(() => {});
+      if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+        void sendExtensionMessage({ type: "TIMER_UPDATE_PREFS", payload: merged });
+      }
+      Storage.savePreference("timer_prefs", merged).then(() => Storage.broadcastDataChanged("preferences")).catch(() => {});
+
+      if (!this.timer.isRunning && !this.timer.customDuration && this.timer.type !== "stopwatch") {
+        this.setTimerDuration();
+        this.emit("timerStateChanged", this.timer);
+      }
+      this.emit("preferenceChanged", { timerPrefs: merged });
+    }
+
+    setSoundChimesEnabled(enabled) {
+      this.soundChimesEnabled = Boolean(enabled);
+      SoundEffects.chimesEnabled = this.soundChimesEnabled;
+      Storage.savePreference("sound_chimes_enabled", this.soundChimesEnabled)
+        .then(() => Storage.broadcastDataChanged("preferences"))
+        .catch(() => {});
+      this.emit("preferenceChanged", { soundChimesEnabled: this.soundChimesEnabled });
+    }
+
+    setTaskSortMode(mode) {
+      const allowed = ["manual", "priority", "dueDate", "duration", "title", "created"];
+      this.taskSortMode = allowed.includes(mode) ? mode : "manual";
+      Storage.savePreference("task_sort_mode", this.taskSortMode)
+        .then(() => Storage.broadcastDataChanged("preferences"))
+        .catch(() => {});
+      this.emit("preferenceChanged", { taskSortMode: this.taskSortMode });
+    }
+
+    setSyncCompletedWindowDays(days) {
+      const n = [0, 7, 30, 90].includes(Number(days)) ? Number(days) : 30;
+      this.syncCompletedWindowDays = n;
+      Storage.savePreference("sync_completed_window_days", n)
+        .then(() => Storage.broadcastDataChanged("preferences"))
+        .catch(() => {});
+      this.emit("preferenceChanged", { syncCompletedWindowDays: n });
     }
 
     setPersonalityProfile(profile) {
@@ -1940,9 +3522,13 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     async reloadStoreSlice(slice = "all") {
       if (slice === "tasks" || slice === "all") {
-        const [activeTasks, completedCount] = await Promise.all([
+        const prevActiveTaskId = this.timer.activeTaskId;
+        const todayStr = getLocalDateString();
+        const [activeTasks, completedCount, todayComp, goalCounts] = await Promise.all([
           Storage.getActiveTasks(),
-          Storage.getCompletedCount()
+          Storage.getCompletedCount(),
+          Storage.getCompletedTasksForDate(todayStr),
+          Storage.countCompletedByGoal()
         ]);
         this.tasks = [];
         this.taskMap.clear();
@@ -1954,17 +3540,42 @@ document.addEventListener("DOMContentLoaded", async function () {
           if (t.id !== "general_focus") this._incCategory(t.category, 1);
         }
         this.completedCount = completedCount;
+        this.todayCompletedTasks = Array.isArray(todayComp) ? todayComp.map((t) => this._prepareTaskInMemory(t)) : [];
+        this.goalCompletedCounts = (goalCounts && typeof goalCounts === "object") ? { ...goalCounts } : {};
         this._invalidateCompletedCaches();
+
+        if (prevActiveTaskId != null && prevActiveTaskId !== "general_focus" && !this.taskMap.has(String(prevActiveTaskId))) {
+          const stillExists = await Storage.getItem("tasks", prevActiveTaskId).catch(() => null);
+          if (!stillExists) {
+            this.resetTimer();
+            this.emit("notification", { message: "Focused task was deleted on another profile; timer reset.", type: "info" });
+          }
+        }
+
+        this.syncTaskDueAlarms();
         this.emit("categoriesChanged", this.getCategories());
         this.emit("tasksBatchUpdated", { ids: [] });
+        this.emit("goalsUpdated", this.goals);
+      }
+      if (slice === "goals" || slice === "all") {
+        const [goals, goalCounts] = await Promise.all([
+          Storage.getAllItems("goals"),
+          Storage.countCompletedByGoal()
+        ]);
+        this.goals = Array.isArray(goals) ? goals.map((g) => Storage.normalizeGoal(g)) : [];
+        this.goalMap = new Map(this.goals.map((g) => [String(g.id), g]));
+        this.goalCompletedCounts = (goalCounts && typeof goalCounts === "object") ? { ...goalCounts } : {};
+        this.emit("goalsUpdated", this.goals);
       }
       if (slice === "habits" || slice === "all") {
-        this.habits = await Storage.getAllItems("habits");
+        const rawHabits = await Storage.getAllItems("habits");
+        this.habits = Array.isArray(rawHabits) ? rawHabits.map((h) => Storage.normalizeHabit(h)) : [];
         this.habitMap = new Map(this.habits.map((h) => [String(h.id), h]));
         this.emit("habitsUpdated", { all: this.habits });
       }
       if (slice === "routines" || slice === "all") {
-        this.routines = await Storage.getAllItems("routines");
+        const rawRoutines = await Storage.getAllItems("routines");
+        this.routines = Array.isArray(rawRoutines) ? rawRoutines.map((r) => Storage.normalizeRoutine(r)) : [];
         this.routineMap = new Map(this.routines.map((r) => [String(r.id), r]));
         this.emit("routinesUpdated", this.routines);
       }
@@ -1973,6 +3584,43 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.journal = {};
         rows.forEach(({ dateStr, ...entry }) => { if (dateStr) this.journal[dateStr] = entry; });
         this.emit("journalUpdated", { dateStr: getLocalDateString(), entry: this.journal[getLocalDateString()] || {} });
+      }
+      if (slice === "preferences" || slice === "all") {
+        const prefsMap = await Storage.getAllPreferences();
+        const prefs = Storage.buildPreferencesObject(prefsMap);
+        this.nextId = Number(prefs.nextId) || this.nextId;
+        this.theme = prefs.theme || "dark";
+        this.accent = ACCENT_MAP[prefs.accent] || "aurora";
+        this.uiStyle = prefs.uiStyle === "neo-brutalism" ? "neo-brutalism" : "atelier";
+        this.sidebarCollapsed = Boolean(prefs.sidebarCollapsed);
+        this.notificationsEnabled = prefs.notificationsEnabled !== false;
+        this.bannerDismissed = Boolean(prefs.bannerDismissed);
+        this.alarmSound = prefs.alarmSound || "default_beeps";
+        this.personalityProfile = prefs.personalityProfile || null;
+        this.tomorrowPlan = prefs.tomorrowPlan || null;
+        this.routinePrefs = prefs.routinePrefs || { wakeUpTime: "06:00", sleepTime: "23:00" };
+        this.welcomeDialogShown = Boolean(prefs.welcomeDialogShown);
+        this.xpByDevice = prefs.xpByDevice ? { ...prefs.xpByDevice } : null;
+        this.xpTotal = Number(prefs.xpTotal) || 0;
+        this.graceShieldWeek = prefs.graceShieldWeek || "";
+        this.graceShieldUsed = Boolean(prefs.graceShieldUsed);
+        this.soundChimesEnabled = prefs.soundChimesEnabled !== false;
+        SoundEffects.chimesEnabled = this.soundChimesEnabled;
+        this.taskSortMode = prefs.taskSortMode || "manual";
+        this.syncMode = prefs.syncMode || "off";
+        this.syncDeviceId = prefs.syncDeviceId || this.syncDeviceId;
+        this.syncAccountId = prefs.syncAccountId || "";
+        this.syncCompletedWindowDays = prefs.syncCompletedWindowDays;
+        this.overdueNotifiedDate = prefs.overdueNotifiedDate || "";
+        if (prefs.timerPrefs) {
+          this.timerPrefs = { ...this.timerPrefs, ...prefs.timerPrefs };
+        }
+        await this._mirrorRuntimePrefsToExtensionLocal();
+        this.emit("preferenceChanged", prefs);
+        this.emit("personalityChanged", this.personalityProfile);
+        this.emit("xpUpdated", this.xpTotal);
+        this.emit("routinesUpdated", this.routines);
+        this.emit("sidebarToggled", this.sidebarCollapsed);
       }
     }
   }
@@ -1986,7 +3634,15 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.activeEditingTaskId = null;
       this.activeEditingRoutineId = null;
       this.activeEditingHabitId = null;
+      this.activeEditingGoalId = null;
+      this.goalDialogMilestones = [];
+      this.goalsFilter = "active";
+      this.goalsSearch = "";
+      this.expandedGoalDrawers = new Set();
       this.isSubmitting = false;
+
+      this.bulkSelectionMode = false;
+      this.selectedTaskIds = new Set();
 
       this.selectedRoutineDay = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date().getDay()];
       this.routineLayoutMode = "timeline";
@@ -2001,6 +3657,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.geminiModelCooldowns = new Map();
       this.todayAIPlan = null;
       this.todayAITaskOrder = null;
+      this.todayAIPlanBusy = false;
+      this.habitCoachBusy = false;
       this.focusAITab = "today";
 
       this.personalityProfile = this.store.personalityProfile;
@@ -2012,6 +3670,10 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.eveningPlanningStreak = 0;
       this.eveningClosureDismissedDate = "";
 
+      this.lastLocalDate = getLocalDateString();
+      this.midnightTimer = null;
+      this._customDurationOpen = false;
+      this.syncStatusCache = null;
 
       this.quickAddState = {
         dateMode: "today",
@@ -2035,6 +3697,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.confirmResolver = null;
       this.confirmMatchText = null;
       this.confirmRequireInput = false;
+      this.confirmHasCheckbox = false;
 
       // PiP & Audio preview handles
       this.pipWindow = null;
@@ -2050,6 +3713,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.bindUserInteractions();
       this.populateCreationFormsFromConfigs();
       this.populateCategoryDropdowns();
+      this.populateGoalDropdowns();
       this.populateHabitAndRoutineDatalists();
       this.updateThemeClasses();
       this.updateCircadianPhase();
@@ -2074,6 +3738,12 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.eveningPlanningStreak = Number(await Storage.getPreference("evening_planning_streak", 0)) || 0;
       this.eveningClosureDismissedDate = (await Storage.getPreference("evening_closure_dismissed", "")) || "";
 
+      const pendingNav = await Storage.getExtensionLocal("aurora_pending_nav_view", "");
+      if (pendingNav && typeof pendingNav === "string") {
+        await Storage.setExtensionLocal("aurora_pending_nav_view", "");
+        this.store._applyViewTarget(pendingNav);
+      }
+
       await this.store.syncTimerFromBackground();
       await this.drainPendingCaptures();
 
@@ -2088,9 +3758,24 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.welcomeInlineCard.hidden = false;
       }
 
+      // Show notification permission banner when appropriate
+      await this._evaluateNotificationBanner();
+
       this.updateActiveTabUI();
       this.render();
       this.checkOverdueDeadlines();
+      this.scheduleMidnightRollover();
+
+      window.addEventListener("hashchange", () => {
+        const hash = window.location.hash ? window.location.hash.slice(1) : "";
+        if (hash) this.store.setView(hash);
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          void this.checkDayRollover();
+        }
+      });
 
       // Cross-context sync (Side Panel <-> Full Tab)
       Storage.onSync((msg) => this.handleCrossContextSync(msg));
@@ -2104,8 +3789,24 @@ document.addEventListener("DOMContentLoaded", async function () {
             }
           } else if (message.type === "PENDING_CAPTURES_UPDATED") {
             this.drainPendingCaptures();
+          } else if (message.type === "NAVIGATE_VIEW" && message.view) {
+            this.store.setView(message.view);
           }
         });
+      }
+    }
+
+    async _evaluateNotificationBanner() {
+      if (!this.notifBanner || this.store.bannerDismissed || !this.store.notificationsEnabled) return;
+      if (NotificationService.isExtensionMode()) {
+        const perm = await NotificationService.getPermissionStatus();
+        if (perm === "denied" || !this.store.welcomeDialogShown) {
+          this.notifBanner.hidden = false;
+          this.notifBanner.classList.add("visible");
+        }
+      } else if (NotificationService.isSupported() && Notification.permission === "default") {
+        this.notifBanner.hidden = false;
+        this.notifBanner.classList.add("visible");
       }
     }
 
@@ -2113,6 +3814,25 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (!msg || !msg.type) return;
       if (msg.type === "DATA_CHANGED") {
         await this.store.reloadStoreSlice(msg.store || "all");
+        if (msg.store === "preferences" || msg.store === "all") {
+          this.personalityProfile = this.store.personalityProfile;
+          this.tomorrowPlan = this.store.tomorrowPlan;
+          this.eveningPlanningStreak = Number(await Storage.getPreference("evening_planning_streak", 0)) || 0;
+          this.eveningClosureDismissedDate = (await Storage.getPreference("evening_closure_dismissed", "")) || "";
+          this.updateThemeClasses();
+          this.updateSidebarClass();
+          if (this.store.currentView === "settings") this.renderSettingsUI();
+          else if (this.store.currentView === "focus") this.renderTimerUI(this.store.timer);
+          else if (this.store.currentView === "today") {
+            this.renderTodayHeroCard();
+            this.renderEveningClosureCard();
+          }
+        }
+      } else if (msg.type === "SYNC_STATUS_CHANGED") {
+        this.syncStatusCache = msg.status || null;
+        if (this.store.currentView === "settings" && typeof this._updateSyncStatusUI === "function") {
+          this._updateSyncStatusUI(this.syncStatusCache);
+        }
       } else if (msg.type === "API_KEY_CHANGED") {
         this.geminiManaged = Boolean(await Storage.getManagedApiKey());
         this.geminiApiKey = await Storage.getApiKey();
@@ -2169,7 +3889,64 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     // -----------------------------------------------------------------------
-    // DOM Element Cache (Matches #14 Contract + Aliases)
+    // Midnight Rollover Scheduler
+    // -----------------------------------------------------------------------
+    scheduleMidnightRollover() {
+      if (this.midnightTimer) {
+        clearTimeout(this.midnightTimer);
+        this.midnightTimer = null;
+      }
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5, 0);
+      const delayMs = Math.max(5000, Math.min(24 * 60 * 60 * 1000 + 10000, nextMidnight.getTime() - now.getTime()));
+      this.midnightTimer = setTimeout(() => {
+        void this.checkDayRollover();
+      }, delayMs);
+    }
+
+    async checkDayRollover() {
+      const nextDate = getLocalDateString();
+      if (nextDate !== this.lastLocalDate) {
+        await this.handleDayRollover(nextDate);
+      }
+      this.scheduleMidnightRollover();
+    }
+
+    async handleDayRollover(nextDate) {
+      const prevDate = this.lastLocalDate;
+      this.lastLocalDate = nextDate;
+
+      const thisWeek = getISOWeekKey();
+      if (this.store.graceShieldWeek !== thisWeek) {
+        this.store.graceShieldWeek = thisWeek;
+        this.store.graceShieldUsed = false;
+        await Storage.putBatch("preferences", [
+          { key: "grace_shield_week", value: thisWeek },
+          { key: "grace_shield_used", value: false }
+        ]).catch(() => {});
+        Storage.broadcastDataChanged("preferences");
+      }
+
+      await this.store.verifyHabitsStreaksOnBoot();
+      const todayComp = await Storage.getCompletedTasksForDate(nextDate).catch(() => []);
+      this.store.todayCompletedTasks = Array.isArray(todayComp)
+        ? todayComp.map((t) => this.store._prepareTaskInMemory(t))
+        : [];
+      this.store._invalidateCompletedCaches();
+
+      this.todayAIPlan = null;
+      this.todayAITaskOrder = null;
+      if (this.selectedJournalDate === prevDate) {
+        this.selectedJournalDate = nextDate;
+      }
+
+      this.updateCircadianPhase();
+      this.updateGlobalStreakBadge();
+      this._refreshActiveViewOnly();
+    }
+
+    // -----------------------------------------------------------------------
+    // DOM Element Cache (Matches #43 Contract)
     // -----------------------------------------------------------------------
     cacheDOMElements() {
       this.appContainer = document.getElementById("app");
@@ -2196,6 +3973,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         habits: document.getElementById("habits_panel"),
         focus: document.getElementById("focus_panel") || document.getElementById("timer_panel"),
         insights: document.getElementById("insights_panel"),
+        goals: document.getElementById("goals_panel"),
         journal: document.getElementById("journal_panel"),
         settings: document.getElementById("settings_panel")
       };
@@ -2227,17 +4005,25 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.qaBtnAdvanced = document.getElementById("qa_btn_advanced");
       this.qaBtnCommit = document.getElementById("qa_btn_commit");
 
-      // Search & Filter Controls (Today + Plan)
+      // Search, Filter, Sort & Bulk Controls (Today + Plan)
       this.searchInput = document.getElementById("search_bar");
       this.filterPriority = document.getElementById("filter_priority");
       this.filterCategory = document.getElementById("filter_category");
       this.searchClearBtn = document.getElementById("search_clear_btn");
       this.todaySearchPopover = document.getElementById("today_search_popover");
+      this.todaySearchTrigger = document.getElementById("today_search_trigger");
+      this.todaySortSelect = document.getElementById("today_sort_select");
+      this.todayBulkSelectBtn = document.getElementById("today_bulk_select_btn");
 
       this.planSearchInput = document.getElementById("plan_search_input");
       this.planFilterPriority = document.getElementById("plan_filter_priority");
       this.planFilterCategory = document.getElementById("plan_filter_category");
+      this.planSortSelect = document.getElementById("plan_sort_select");
+      this.planBulkSelectBtn = document.getElementById("plan_bulk_select_btn");
       this.planLoadMoreBtn = document.getElementById("plan_completed_load_more_btn");
+
+      this.bulkActionBar = document.getElementById("bulk_action_bar");
+      this.bulkSelectedCount = document.getElementById("bulk_selected_count");
 
       // Virtual List Hosts
       this.todayListViewport = document.getElementById("task_list_viewport");
@@ -2269,10 +4055,17 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.routineDialog = document.getElementById("routine_dialog");
       this.routineForm = document.getElementById("routine_sheet_form");
       this.closeRoutineSheetBtn = document.getElementById("close_routine_sheet");
+      this.routineDeleteBtn = document.getElementById("routine_sheet_delete_btn");
 
       this.habitDialog = document.getElementById("habit_dialog");
       this.habitForm = document.getElementById("habit_sheet_form");
       this.closeHabitSheetBtn = document.getElementById("close_habit_sheet");
+      this.habitDeleteBtn = document.getElementById("habit_sheet_delete_btn");
+
+      this.goalDialog = document.getElementById("goal_dialog");
+      this.goalForm = document.getElementById("goal_sheet_form");
+      this.closeGoalSheetBtn = document.getElementById("close_goal_sheet");
+      this.goalDeleteBtn = document.getElementById("goal_sheet_delete_btn");
 
       this.personalityDialog = document.getElementById("personality_quiz_dialog");
       this.closePersonalityDialogBtn = document.getElementById("close_personality_dialog");
@@ -2289,6 +4082,9 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.confirmInputGroup = document.getElementById("confirm_input_group");
       this.confirmInputLabel = document.getElementById("confirm_input_label");
       this.confirmInput = document.getElementById("confirm_dialog_input");
+      this.confirmCheckboxWrap = document.getElementById("confirm_dialog_checkbox_wrap");
+      this.confirmCheckbox = document.getElementById("confirm_dialog_checkbox");
+      this.confirmCheckboxLabel = document.getElementById("confirm_dialog_checkbox_label");
       this.confirmCancelBtn = document.getElementById("confirm_cancel_btn");
       this.confirmOkBtn = document.getElementById("confirm_ok_btn");
 
@@ -2296,6 +4092,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.restoreComparisonBox = document.getElementById("restore_comparison_box");
       this.restoreDownloadFirstBtn = document.getElementById("restore_download_first_btn");
       this.restoreCancelBtn = document.getElementById("restore_cancel_btn");
+      this.restoreMergeBtn = document.getElementById("restore_merge_btn");
       this.restoreConfirmBtn = document.getElementById("restore_confirm_btn");
 
       // Live Regions
@@ -2339,15 +4136,30 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
     }
 
+    _resolveConfirmDialog(val) {
+      const resolve = this.confirmResolver;
+      const hasCheckbox = this.confirmHasCheckbox;
+      const checked = Boolean(this.confirmCheckbox && this.confirmCheckbox.checked);
+      this.confirmResolver = null;
+      if (!resolve) return;
+      if (hasCheckbox) {
+        resolve({ value: val, checked });
+      } else {
+        resolve(val);
+      }
+    }
+
     showConfirmDialog(opts = {}) {
-      if (!this.confirmDialog) return Promise.resolve(false);
+      if (!this.confirmDialog) {
+        return Promise.resolve(opts.checkboxLabel ? { value: false, checked: false } : false);
+      }
       if (this.confirmResolver) {
-        this.confirmResolver(opts.requireInput ? null : false);
-        this.confirmResolver = null;
+        this._resolveConfirmDialog(this.confirmRequireInput ? null : false);
       }
 
       this.confirmRequireInput = Boolean(opts.requireInput);
       this.confirmMatchText = opts.matchText || null;
+      this.confirmHasCheckbox = Boolean(opts.checkboxLabel);
 
       if (this.confirmTitle) this.confirmTitle.textContent = opts.title || "Confirm Action";
       if (this.confirmMessage) this.confirmMessage.textContent = opts.message || "";
@@ -2367,6 +4179,12 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.confirmInput.placeholder = opts.inputPlaceholder || "";
         this.confirmInput.type = opts.inputType || "text";
         this.confirmInput.required = this.confirmRequireInput;
+      }
+
+      if (this.confirmCheckboxWrap && this.confirmCheckbox && this.confirmCheckboxLabel) {
+        this.confirmCheckboxWrap.hidden = !this.confirmHasCheckbox;
+        this.confirmCheckbox.checked = Boolean(opts.checkboxDefault);
+        if (opts.checkboxLabel) this.confirmCheckboxLabel.textContent = opts.checkboxLabel;
       }
 
       this.openDialog(this.confirmDialog);
@@ -2450,6 +4268,17 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.populateCategoryDropdowns();
       });
 
+      this.store.subscribe("goalsUpdated", () => {
+        this.populateGoalDropdowns();
+        if (this.store.currentView === "goals") {
+          this.renderGoalsUI();
+        } else if (this.store.currentView === "today") {
+          this.renderTodayGoalsStrip();
+        } else if (this.store.currentView === "insights") {
+          this.renderInsightsGoalsSummary();
+        }
+      });
+
       this.store.subscribe("routinesUpdated", () => {
         this.populateHabitAndRoutineDatalists();
         if (this.store.currentView === "today") {
@@ -2492,6 +4321,9 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       this.store.subscribe("viewChanged", () => {
         this.flushJournalAutosave();
+        if (this.bulkSelectionMode && this.store.currentView !== "today" && this.store.currentView !== "plan") {
+          this.exitBulkSelectionMode(true);
+        }
         this.updateActiveTabUI();
         this.transitionRender();
       });
@@ -2517,6 +4349,10 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       this.store.subscribe("preferenceChanged", () => {
         this.updateThemeClasses();
+        this.syncSortSelectsUI();
+        if (this.store.currentView === "focus") {
+          this.renderTimerUI(this.store.timer);
+        }
       });
 
       this.store.subscribe("sidebarToggled", () => {
@@ -2550,9 +4386,11 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.toggleAlarmUI(active);
       });
 
-      this.store.subscribe("celebrate", ({ taskId, elementId }) => {
-        if (taskId) this.triggerCelebration(taskId);
-        if (elementId) this.triggerElementCelebration(elementId);
+      this.store.subscribe("celebrate", (payload) => {
+        if (payload?.taskId) this.triggerCelebration(payload.taskId);
+        if (payload?.habitId || payload?.elementId) {
+          this.triggerElementCelebration(payload.elementId, payload);
+        }
       });
 
       this.store.subscribe("notification", (payload) => {
@@ -2569,16 +4407,25 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     _handleTaskMutationUI(task, kind, prev) {
       const view = this.store.currentView;
+      const hasSearchFilter = Boolean(this.store.filters.search || this.store.filters.priority !== "All" || this.store.filters.category !== "All");
+      const filterFieldsUnchanged = Boolean(
+        prev &&
+        prev.completed === task.completed &&
+        prev.priority === task.priority &&
+        prev.isLater === task.isLater &&
+        prev.dueDate === task.dueDate &&
+        prev.dueTime === task.dueTime &&
+        prev.category === task.category &&
+        prev.title === task.title &&
+        prev.description === task.description &&
+        prev.goalId === task.goalId &&
+        (!hasSearchFilter || (prev._searchText === task._searchText))
+      );
 
       if (view === "today") {
-        // Fast-path: patch single card in place if membership didn't change
         const canPatchInPlace =
           kind === "update" &&
-          prev &&
-          prev.completed === task.completed &&
-          prev.priority === task.priority &&
-          prev.isLater === task.isLater &&
-          prev.dueDate === task.dueDate &&
+          filterFieldsUnchanged &&
           this.todayVirtualList &&
           this.todayVirtualList.patchItem(`task_${task.id}`, task);
 
@@ -2588,14 +4435,11 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.updateTodayMomentumMetrics();
         this.renderTodayHeroCard();
         this.renderEveningClosureCard();
+        if (task?.goalId || prev?.goalId) this.renderTodayGoalsStrip();
       } else if (view === "plan" && this.store.planMode === "pipeline") {
         const canPatchInPlace =
           kind === "update" &&
-          prev &&
-          prev.completed === task.completed &&
-          prev.priority === task.priority &&
-          prev.isLater === task.isLater &&
-          prev.dueDate === task.dueDate &&
+          filterFieldsUnchanged &&
           this.planVirtualList &&
           this.planVirtualList.patchItem(`task_${task.id}`, task);
 
@@ -2604,6 +4448,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         }
       } else if (view === "insights") {
         this.renderInsightsUI();
+      } else if (view === "goals") {
+        this.renderGoalsUI();
       }
     }
 
@@ -2614,6 +4460,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       else if (active === "habits") this.renderHabitsView();
       else if (active === "focus") this.renderTimerUI(this.store.timer);
       else if (active === "insights") this.renderInsightsUI();
+      else if (active === "goals") this.renderGoalsUI();
       else if (active === "journal") this.renderJournalUI();
       else if (active === "settings") this.renderSettingsUI();
     }
@@ -2671,7 +4518,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           }
           this.showConfirmDialog({
             title: "Keyboard Shortcuts",
-            message: "N: Focus Quick-Add · /: Focus Search · Space: Play/Pause Timer (Focus view) · R: Restart Timer · Esc: Close dialog or dismiss alarm",
+            message: "1–6: Switch Views · N: Quick-Add · /: Focus Search · J/K or ↑/↓: Navigate Tasks · Alt+↑/↓: Reorder · E: Edit · Space: Complete / Play-Pause · Delete: Remove · Ctrl/Cmd+Z: Undo · Ctrl/Cmd+Shift+Z: Redo · R: Restart Timer · Esc: Close / Reset Focus",
             okLabel: "Got it",
             hideCancel: true
           });
@@ -2715,14 +4562,10 @@ document.addEventListener("DOMContentLoaded", async function () {
       // Standup Markdown Export
       const standupBtn = document.getElementById("today_standup_export_btn");
       if (standupBtn) {
-        standupBtn.addEventListener("click", () => this.exportStandupMarkdown());
+        standupBtn.addEventListener("click", () => { void this.exportStandupMarkdown(); });
       }
 
       // Notification permission banner
-      if (NotificationService.isSupported() && Notification.permission === "default" && !this.store.bannerDismissed && this.store.notificationsEnabled && this.notifBanner) {
-        this.notifBanner.hidden = false;
-        this.notifBanner.classList.add("visible");
-      }
       if (this.grantNotifBtn) {
         this.grantNotifBtn.addEventListener("click", async () => {
           const granted = await NotificationService.requestPermission();
@@ -2734,12 +4577,14 @@ document.addEventListener("DOMContentLoaded", async function () {
           if (granted) {
             this.showToast("Flow alerts enabled", "success");
             this.checkOverdueDeadlines();
+          } else {
+            this.showToast("Browser notifications are blocked in browser settings", "info");
           }
         });
       }
       if (this.closeNotifBtn) {
         this.closeNotifBtn.addEventListener("click", () => {
-          this.store.setNotificationsEnabled(false);
+          this.store.dismissNotificationBanner();
           if (this.notifBanner) {
             this.notifBanner.hidden = true;
             this.notifBanner.classList.remove("visible");
@@ -2774,6 +4619,28 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (habitStripAllBtn) {
         habitStripAllBtn.addEventListener("click", () => this.store.setView("habits"));
       }
+      const goalsStripAllBtn = document.getElementById("today_goals_view_all_btn");
+      if (goalsStripAllBtn) {
+        goalsStripAllBtn.addEventListener("click", () => this.store.setView("goals"));
+      }
+
+      // Sort controls & Bulk Select controls
+      const onSortChange = (sel) => {
+        if (!sel) return;
+        this.store.setTaskSortMode(sel.value);
+        if (this.store.currentView === "today") this.renderTodayTaskList();
+        else if (this.store.currentView === "plan" && this.store.planMode === "pipeline") this.renderPlanPipelineUI();
+      };
+      this.todaySortSelect?.addEventListener("change", () => onSortChange(this.todaySortSelect));
+      this.planSortSelect?.addEventListener("change", () => onSortChange(this.planSortSelect));
+
+      this.todayBulkSelectBtn?.addEventListener("click", () => this.toggleBulkSelectionMode());
+      this.planBulkSelectBtn?.addEventListener("click", () => this.toggleBulkSelectionMode());
+      this.bindBulkActionBar();
+
+      // Drag-reorder inside virtual lists + inline subtask rename
+      this.bindVirtualListEnhancements(this.todayListContainer);
+      this.bindVirtualListEnhancements(this.planListContainer);
 
       // Evening Closure Card interactions
       this.bindEveningClosureInteractions();
@@ -2836,7 +4703,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       todayLoadMore?.addEventListener("click", async () => {
         todayLoadMore.disabled = true;
         try {
-          await this.store.loadCompletedPage({ reset: false, limit: 50 });
+          await this.store.loadCompletedPage({ reset: false, limit: 50, dateStr: getLocalDateString() });
           if (this.store.currentView === "today" && this.store.todayFilter === "completed") await this.renderTodayTaskList();
         } catch (_) {
           this.showToast("Could not load older tasks.", "error");
@@ -2847,9 +4714,19 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (this.planLoadMoreBtn) {
         this.planLoadMoreBtn.addEventListener("click", async () => {
           this.planLoadMoreBtn.disabled = true;
+          const prevLabel = this.planLoadMoreBtn.textContent;
           this.planLoadMoreBtn.textContent = "Loading...";
-          await this.store.loadCompletedPage({ reset: false, limit: 50 });
-          this.renderPlanPipelineUI({ skipCompletedFetch: true });
+          try {
+            await this.store.loadCompletedPage({ reset: false, limit: 50 });
+            if (this.store.currentView === "plan" && this.store.planMode === "pipeline" && this.store.planFilter === "completed") {
+              await this.renderPlanPipelineUI({ skipCompletedFetch: true });
+            }
+          } catch (_) {
+            this.showToast("Could not load older tasks.", "error");
+            this.planLoadMoreBtn.textContent = prevLabel || "Load more";
+          } finally {
+            this.planLoadMoreBtn.disabled = false;
+          }
         });
       }
 
@@ -2935,11 +4812,13 @@ document.addEventListener("DOMContentLoaded", async function () {
         });
       }
       this.bindConsistencyInteractions();
+      this.bindGoalsInteractions();
 
-      // Task Dialog / Form Bindings
+      // Dialog / Form Bindings
       this.bindTaskDialogInteractions();
       this.bindRoutineDialogInteractions();
       this.bindHabitDialogInteractions();
+      this.bindGoalDialogInteractions();
       this.bindPersonalityDialogInteractions();
       this.bindConfirmDialogInteractions();
       this.bindRestoreDialogInteractions();
@@ -2949,14 +4828,39 @@ document.addEventListener("DOMContentLoaded", async function () {
       document.addEventListener("keydown", (e) => {
         if (isIMEComposing(e)) return;
         const tag = (e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "");
-        const activeEditing = ["input", "textarea", "select"].includes(tag) || (e.target && e.target.isContentEditable);
+        const activeEditing = ["input", "textarea", "select"].includes(tag) || Boolean(e.target && e.target.isContentEditable);
         const anyModalOpen = Boolean(document.querySelector("dialog[open]"));
+        const innerInteractive = Boolean(e.target && e.target.closest("button, a, input, textarea, select, [role='button'], [contenteditable]"));
 
         if (!activeEditing && !anyModalOpen) {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+            e.preventDefault();
+            if (e.shiftKey) void this.handleRedoShortcut();
+            else void this.handleUndoShortcut();
+            return;
+          }
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+            e.preventDefault();
+            void this.handleRedoShortcut();
+            return;
+          }
+
+          if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            const card = document.activeElement ? document.activeElement.closest(".task_card") : null;
+            if (card) {
+              e.preventDefault();
+              const taskId = card.getAttribute("data-id");
+              if (taskId) this.moveTaskByOffset(taskId, e.key === "ArrowUp" ? -1 : 1);
+              return;
+            }
+          }
+
           if (e.key === "n" || e.key === "N" || e.key === "+") {
             e.preventDefault();
             if (this.store.currentView === "plan" && this.store.planMode === "routine") {
               this.openRoutineSheet();
+            } else if (this.store.currentView === "goals") {
+              this.openGoalSheet();
             } else if (this.store.currentView === "today" && this.quickAddInput) {
               this.quickAddInput.focus();
               this.quickAddInput.select();
@@ -2965,22 +4869,27 @@ document.addEventListener("DOMContentLoaded", async function () {
             }
           } else if (e.key === "c" || e.key === "C") {
             e.preventDefault();
-            if (this.quickAddInput) {
+            if (this.quickAddInput && this.store.currentView === "today") {
               this.quickAddInput.focus();
               this.quickAddInput.select();
+            } else {
+              this.openBottomSheet();
             }
-          } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
+          } else if (["1", "2", "3", "4", "5", "6"].includes(e.key)) {
             e.preventDefault();
-            const views = ["today", "plan", "focus", "habits", "analytics"];
+            const views = ["today", "plan", "habits", "focus", "insights", "goals"];
             const targetView = views[parseInt(e.key, 10) - 1];
             if (targetView) this.store.setView(targetView);
-          } else if (e.key === "j" || e.key === "ArrowDown") {
-            e.preventDefault();
-            this.navigateTaskList(1);
-          } else if (e.key === "k" || e.key === "ArrowUp") {
-            e.preventDefault();
-            this.navigateTaskList(-1);
+          } else if (e.key === "j" || e.key === "k" || e.key === "ArrowDown" || e.key === "ArrowUp") {
+            const isListActive = this.store.currentView === "today" || (this.store.currentView === "plan" && this.store.planMode === "pipeline");
+            const isArrow = e.key === "ArrowDown" || e.key === "ArrowUp";
+            const allowArrow = !isArrow || document.activeElement === document.body || Boolean(document.activeElement?.closest(".virtual_list_viewport"));
+            if (isListActive && allowArrow) {
+              e.preventDefault();
+              this.navigateTaskList(e.key === "j" || e.key === "ArrowDown" ? 1 : -1);
+            }
           } else if (e.key === " " || e.code === "Space") {
+            if (innerInteractive) return;
             const card = document.activeElement ? document.activeElement.closest(".task_card") : null;
             if (card && this.store.currentView !== "focus") {
               e.preventDefault();
@@ -2999,22 +4908,27 @@ document.addEventListener("DOMContentLoaded", async function () {
               const task = taskId ? this.store.getTaskById(taskId) : null;
               if (task) this.openBottomSheet(task);
             }
-          } else if (e.key === "Delete" || e.key === "Backspace") {
+          } else if (e.key === "Delete") {
+            if (innerInteractive) return;
             const card = document.activeElement ? document.activeElement.closest(".task_card") : null;
-            if (card) {
+            if (card && e.target === card) {
               e.preventDefault();
               const taskId = card.getAttribute("data-id");
               if (taskId) this.store.deleteTask(taskId);
             }
           } else if (e.key === "/") {
-            e.preventDefault();
-            if (this.store.currentView === "plan" && this.planSearchInput) {
+            if (this.store.currentView === "plan" && this.store.planMode === "pipeline" && this.planSearchInput) {
+              e.preventDefault();
               this.planSearchInput.focus();
-            } else if (this.todaySearchPopover && typeof this.todaySearchPopover.showPopover === "function") {
-              try { this.todaySearchPopover.showPopover(); } catch (_) {}
+            } else if (this.store.currentView === "today") {
+              e.preventDefault();
+              if (this.todaySearchPopover && typeof this.todaySearchPopover.showPopover === "function") {
+                try { this.todaySearchPopover.showPopover(); } catch (_) {}
+              }
               if (this.searchInput) this.searchInput.focus();
-            } else if (this.searchInput) {
-              this.searchInput.focus();
+            } else if (this.store.currentView === "goals") {
+              e.preventDefault();
+              document.getElementById("goals_search_input")?.focus();
             }
           } else if (this.store.currentView === "focus") {
             if (e.key === "r" || e.key === "R") {
@@ -3030,9 +4944,31 @@ document.addEventListener("DOMContentLoaded", async function () {
           } else if (document.body.classList.contains("journal-distraction-free")) {
             document.body.classList.remove("journal-distraction-free");
             this.updateJournalDFButton();
+          } else if (this.bulkSelectionMode) {
+            this.exitBulkSelectionMode();
+          } else if (!anyModalOpen && this.store.currentView === "focus" && (this.store.timer.isRunning || this.store.timer.duration < this.store.timer.totalDuration)) {
+            this.store.resetTimer();
           }
         }
       });
+    }
+
+    async handleUndoShortcut() {
+      const cmd = await this.store.commandHistory.undo();
+      if (cmd) {
+        this.showToast(`Undid: ${cmd.label}`, "info");
+      } else {
+        this.showToast("Nothing to undo", "info");
+      }
+    }
+
+    async handleRedoShortcut() {
+      const cmd = await this.store.commandHistory.redo();
+      if (cmd) {
+        this.showToast(`Redid: ${cmd.label}`, "info");
+      } else {
+        this.showToast("Nothing to redo", "info");
+      }
     }
 
     bindQuickAddInteractions() {
@@ -3126,17 +5062,21 @@ document.addEventListener("DOMContentLoaded", async function () {
         return "";
       });
 
-      // 2. Date mode: \b(tomorrow|tmrw|later|backlog|today)\b
-      text = text.replace(/\b(tomorrow|tmrw)\b/gi, () => {
+      // 2. Date mode: explicit !today / !tomorrow / !tmrw / !later / !backlog, or standalone trailing tomorrow/tmrw
+      text = text.replace(/!(tomorrow|tmrw)\b/gi, () => {
         dateMode = "tomorrow";
         return "";
       });
-      text = text.replace(/\b(later|backlog)\b/gi, () => {
+      text = text.replace(/!(later|backlog)\b/gi, () => {
         dateMode = "later";
         return "";
       });
-      text = text.replace(/\btoday\b/gi, () => {
+      text = text.replace(/!today\b/gi, () => {
         dateMode = "today";
+        return "";
+      });
+      text = text.replace(/(?:^|\s)(tomorrow|tmrw)$/i, () => {
+        if (!dateMode) dateMode = "tomorrow";
         return "";
       });
 
@@ -3165,7 +5105,12 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       const parsed = this.parseQuickAddTokens(rawTitle);
-      const title = parsed.cleanTitle || rawTitle;
+      const title = parsed.cleanTitle;
+      if (!title) {
+        this.showToast("Enter a task title along with any quick-add tokens", "info");
+        this.quickAddInput.focus();
+        return;
+      }
 
       const dateMode = parsed.dateMode || this.quickAddState.dateMode || "today";
       const priority = parsed.priority || this.quickAddState.priority || "Medium";
@@ -3214,11 +5159,14 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.quickAddInput.focus();
     }
 
-    exportStandupMarkdown() {
+    async exportStandupMarkdown() {
       const todayStr = getLocalDateString();
-      const allTasks = this.store.tasks;
-      const completedToday = allTasks.filter((t) => t.completed && (!t.completedAt || t.completedAt.startsWith(todayStr)));
-      const pendingToday = allTasks.filter((t) => !t.completed && !t.isLater && t.dueDate <= todayStr);
+      let completedSource = this.store.todayCompletedTasks || [];
+      try {
+        completedSource = await this.store.ensureAllCompletedLoaded();
+      } catch (_) {}
+      const completedToday = completedSource.filter((t) => t.completed && t.completedDate && getLocalDateString(t.completedDate) === todayStr);
+      const pendingToday = this.store.tasks.filter((t) => t.id !== "general_focus" && !t.completed && !t.isLater && (!t.dueDate || t.dueDate <= todayStr));
 
       let md = `### 🌅 Daily Standup — ${todayStr}\n\n`;
       md += `**Completed:**\n`;
@@ -3254,25 +5202,57 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     navigateTaskList(direction) {
-      const cards = Array.from(document.querySelectorAll("#task_list_container .task_card"));
-      if (cards.length === 0) return;
-      const currentIdx = cards.findIndex((c) => c.contains(document.activeElement) || c === document.activeElement);
-      let nextIdx = 0;
-      if (currentIdx !== -1) {
-        nextIdx = Math.max(0, Math.min(cards.length - 1, currentIdx + direction));
-      } else if (direction === -1) {
-        nextIdx = cards.length - 1;
+      const vlist = this.getActiveVirtualList();
+      if (!vlist || !Array.isArray(vlist.items) || vlist.items.length === 0) return;
+      const container = this.store.currentView === "plan" ? this.planListContainer : this.todayListContainer;
+      const items = vlist.items;
+
+      const activeSlot = document.activeElement?.closest(".avl_item");
+      let currentIdx = activeSlot && activeSlot.dataset.avlIndex !== undefined
+        ? parseInt(activeSlot.dataset.avlIndex, 10)
+        : -1;
+      if (Number.isNaN(currentIdx)) currentIdx = -1;
+
+      let nextIdx = -1;
+      if (currentIdx === -1) {
+        let i = direction > 0 ? 0 : items.length - 1;
+        while (i >= 0 && i < items.length) {
+          if (items[i] && items[i].__type !== "groupHeader") {
+            nextIdx = i;
+            break;
+          }
+          i += direction;
+        }
+      } else {
+        let i = currentIdx + direction;
+        while (i >= 0 && i < items.length) {
+          if (items[i] && items[i].__type !== "groupHeader") {
+            nextIdx = i;
+            break;
+          }
+          i += direction;
+        }
+        if (nextIdx === -1) nextIdx = currentIdx;
       }
-      const targetCard = cards[nextIdx];
-      if (targetCard) {
-        targetCard.focus();
-        targetCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
+
+      if (nextIdx < 0 || nextIdx >= items.length || !items[nextIdx] || items[nextIdx].__type === "groupHeader") return;
+      const targetItem = items[nextIdx];
+      const targetKey = vlist.getItemKey(targetItem);
+      if (typeof vlist.scrollToItem === "function") {
+        vlist.scrollToItem(targetKey, { behavior: "smooth", align: "nearest" });
       }
+      const focusTarget = () => {
+        const host = container || document;
+        const card = host.querySelector(`.task_card[data-id="${CSS.escape(String(targetItem.id))}"]`);
+        if (card) card.focus();
+      };
+      focusTarget();
+      requestAnimationFrame(focusTarget);
     }
 
     bindEveningClosureInteractions() {
       const moodGroup = document.getElementById("evening_closure_mood_group");
-      let selectedMood = "calm";
+      let selectedMood = moodGroup?.querySelector("button[data-mood].active")?.getAttribute("data-mood") || "calm";
       if (moodGroup) {
         moodGroup.addEventListener("click", (e) => {
           const btn = e.target.closest("button[data-mood]");
@@ -3336,6 +5316,17 @@ document.addEventListener("DOMContentLoaded", async function () {
           if (task) this.store.deleteTask(task.id);
         });
       }
+
+      const recSelect = document.getElementById("task_recurring");
+      const recCustomGroup = document.getElementById("task_recurring_custom_group");
+      const recEndGroup = document.getElementById("task_recurring_end_group");
+      const syncRecurringControls = () => {
+        const val = recSelect ? recSelect.value : "none";
+        if (recCustomGroup) recCustomGroup.hidden = val !== "custom";
+        if (recEndGroup) recEndGroup.hidden = val === "none";
+      };
+      recSelect?.addEventListener("change", syncRecurringControls);
+      this._syncTaskRecurringControls = syncRecurringControls;
 
       if (this.sheetForm) {
         this.sheetForm.addEventListener("submit", (e) => {
@@ -3427,6 +5418,23 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (this.closeRoutineSheetBtn) {
         this.closeRoutineSheetBtn.addEventListener("click", () => this.closeRoutineSheet());
       }
+      if (this.routineDeleteBtn) {
+        this.routineDeleteBtn.addEventListener("click", async () => {
+          if (this.activeEditingRoutineId === null) return;
+          const id = this.activeEditingRoutineId;
+          const block = this.store.routineMap.get(String(id));
+          const ok = await this.showConfirmDialog({
+            title: "Remove Routine Block",
+            message: `Unschedule "${block ? block.title : "this block"}"?`,
+            okLabel: "Remove",
+            danger: true
+          });
+          if (ok) {
+            this.closeRoutineSheet();
+            this.store.deleteRoutineBlock(id);
+          }
+        });
+      }
       if (this.routineForm) {
         this.routineForm.addEventListener("submit", (e) => {
           e.preventDefault();
@@ -3439,24 +5447,178 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (this.closeHabitSheetBtn) {
         this.closeHabitSheetBtn.addEventListener("click", () => this.closeHabitSheet());
       }
+      if (this.habitDeleteBtn) {
+        this.habitDeleteBtn.addEventListener("click", async () => {
+          if (this.activeEditingHabitId === null) return;
+          const id = this.activeEditingHabitId;
+          const h = this.store.habitMap.get(String(id));
+          const ok = await this.showConfirmDialog({
+            title: "Delete Habit",
+            message: `Permanently delete "${h ? h.title : "this habit"}" and its streak history?`,
+            okLabel: "Delete",
+            danger: true
+          });
+          if (ok) {
+            this.closeHabitSheet();
+            this.store.deleteHabit(id);
+          }
+        });
+      }
+
+      const scheduleSelect = document.getElementById("habit_schedule_type");
+      const daysGroup = document.getElementById("habit_schedule_days_group");
+      const targetGroup = document.getElementById("habit_weekly_target_group");
+      const syncScheduleFields = () => {
+        const val = scheduleSelect ? scheduleSelect.value : "daily";
+        if (daysGroup) daysGroup.hidden = val !== "custom_days";
+        if (targetGroup) targetGroup.hidden = val !== "weekly_target";
+      };
+      scheduleSelect?.addEventListener("change", syncScheduleFields);
+      this._syncHabitScheduleFields = syncScheduleFields;
+
       if (this.habitForm) {
         this.habitForm.addEventListener("submit", (e) => {
           e.preventDefault();
           if (this.isSubmitting) return;
           const title = (document.getElementById("habit_title")?.value || "").trim();
-          const cat = document.getElementById("habit_category")?.value || "Routine";
+          const cat = (document.getElementById("habit_category")?.value || "").trim();
           const color = document.getElementById("habit_color")?.value || "indigo";
+          const goalId = document.getElementById("habit_goal")?.value || "";
+          const scheduleType = document.getElementById("habit_schedule_type")?.value || "daily";
+          const scheduleDays = Array.from(this.habitForm.querySelectorAll("input[name='habit_schedule_days']:checked")).map((cb) => cb.value);
+          const weeklyTarget = parseInt(document.getElementById("habit_weekly_target")?.value, 10) || 3;
           if (!title) return;
+          if (scheduleType === "custom_days" && scheduleDays.length === 0) {
+            this.showToast("Select at least one scheduled day", "error");
+            return;
+          }
 
           this.isSubmitting = true;
           if (this.activeEditingHabitId !== null) {
-            this.store.updateHabit(this.activeEditingHabitId, { title, category: cat, color });
+            this.store.updateHabit(this.activeEditingHabitId, {
+              title,
+              category: cat,
+              color,
+              goalId,
+              scheduleType,
+              scheduleDays,
+              weeklyTarget
+            });
           } else {
-            this.store.addHabit(title, cat, color);
+            this.store.addHabit(title, cat, color, {
+              goalId,
+              scheduleType,
+              scheduleDays,
+              weeklyTarget
+            });
           }
           this.closeHabitSheet();
         });
       }
+    }
+
+    bindGoalDialogInteractions() {
+      if (!this.goalDialog) return;
+      this.closeGoalSheetBtn?.addEventListener("click", () => this.closeGoalSheet());
+      document.getElementById("btn_cancel_goal_sheet")?.addEventListener("click", () => this.closeGoalSheet());
+
+      this.goalDeleteBtn?.addEventListener("click", async () => {
+        if (this.activeEditingGoalId === null) return;
+        const id = this.activeEditingGoalId;
+        const g = this.store.getGoalById(id);
+        const ok = await this.showConfirmDialog({
+          title: "Delete Goal",
+          message: `Delete "${g ? g.title : "this goal"}"? Linked tasks and habits will be unlinked cleanly.`,
+          okLabel: "Delete Goal",
+          danger: true
+        });
+        if (ok) {
+          this.closeGoalSheet();
+          this.store.deleteGoal(id);
+        }
+      });
+
+      const msInput = document.getElementById("goal_milestone_add_input");
+      const msAddBtn = document.getElementById("goal_milestone_add_btn");
+      const addEditorMilestone = () => {
+        const val = msInput ? msInput.value.trim() : "";
+        if (!val) return;
+        this.goalDialogMilestones.push({
+          id: `ms_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          title: val,
+          completed: false,
+          weight: 1,
+          updatedAt: Date.now(),
+          deletedAt: null
+        });
+        if (msInput) msInput.value = "";
+        this.renderGoalDialogMilestones();
+        msInput?.focus();
+      };
+      msAddBtn?.addEventListener("click", addEditorMilestone);
+      msInput?.addEventListener("keydown", (e) => {
+        if (isIMEComposing(e)) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addEditorMilestone();
+        }
+      });
+
+      const msEditor = document.getElementById("goal_milestones_editor");
+      msEditor?.addEventListener("click", (e) => {
+        const delBtn = e.target.closest("[data-goal-ms-remove]");
+        if (delBtn) {
+          const id = delBtn.getAttribute("data-goal-ms-remove");
+          const item = this.goalDialogMilestones.find((m) => String(m.id) === String(id));
+          if (item) {
+            item.deletedAt = Date.now();
+            item.updatedAt = Date.now();
+          }
+          this.renderGoalDialogMilestones();
+          return;
+        }
+        const chk = e.target.closest("input[data-goal-ms-toggle]");
+        if (chk) {
+          const id = chk.getAttribute("data-goal-ms-toggle");
+          const item = this.goalDialogMilestones.find((m) => String(m.id) === String(id));
+          if (item) {
+            item.completed = chk.checked;
+            item.updatedAt = Date.now();
+          }
+        }
+      });
+
+      this.goalForm?.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (this.isSubmitting) return;
+        const title = (document.getElementById("goal_title")?.value || "").trim();
+        const errEl = document.getElementById("goal_save_error");
+        if (!title) {
+          if (errEl) {
+            errEl.textContent = "Enter a goal title.";
+            errEl.hidden = false;
+          }
+          return;
+        }
+        if (errEl) errEl.hidden = true;
+
+        this.isSubmitting = true;
+        const data = {
+          title,
+          description: (document.getElementById("goal_desc")?.value || "").trim(),
+          targetDate: document.getElementById("goal_target_date")?.value || "",
+          category: (document.getElementById("goal_category")?.value || "").trim(),
+          color: document.getElementById("goal_color")?.value || "indigo",
+          status: document.getElementById("goal_status")?.value || "active",
+          milestones: this.goalDialogMilestones
+        };
+        if (this.activeEditingGoalId !== null) {
+          this.store.updateGoal(this.activeEditingGoalId, data);
+        } else {
+          this.store.addGoal(data);
+        }
+        this.closeGoalSheet();
+      });
     }
 
     bindPersonalityDialogInteractions() {
@@ -3478,10 +5640,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (!this.confirmDialog) return;
       if (this.confirmCancelBtn) {
         this.confirmCancelBtn.addEventListener("click", () => {
-          const resolve = this.confirmResolver;
-          this.confirmResolver = null;
           this.closeDialog(this.confirmDialog);
-          if (resolve) resolve(this.confirmRequireInput ? null : false);
+          this._resolveConfirmDialog(this.confirmRequireInput ? null : false);
         });
       }
       if (this.confirmForm) {
@@ -3494,23 +5654,20 @@ document.addEventListener("DOMContentLoaded", async function () {
               this.confirmInput.focus();
               return;
             }
-            const resolve = this.confirmResolver;
-            this.confirmResolver = null;
             this.closeDialog(this.confirmDialog);
-            if (resolve) resolve(val);
+            this._resolveConfirmDialog(val);
             return;
           }
-          const resolve = this.confirmResolver;
-          this.confirmResolver = null;
           this.closeDialog(this.confirmDialog);
-          if (resolve) resolve(true);
+          this._resolveConfirmDialog(true);
         });
       }
       this.confirmDialog.addEventListener("cancel", () => {
+        this._resolveConfirmDialog(this.confirmRequireInput ? null : false);
+      });
+      this.confirmDialog.addEventListener("close", () => {
         if (this.confirmResolver) {
-          const resolve = this.confirmResolver;
-          this.confirmResolver = null;
-          resolve(this.confirmRequireInput ? null : false);
+          this._resolveConfirmDialog(this.confirmRequireInput ? null : false);
         }
       });
     }
@@ -3526,11 +5683,17 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.closeDialog(this.restoreDialog);
         if (resolve) resolve(false);
       });
+      this.restoreMergeBtn?.addEventListener("click", () => {
+        const resolve = this.restoreResolver;
+        this.restoreResolver = null;
+        this.closeDialog(this.restoreDialog);
+        if (resolve) resolve("merge");
+      });
       this.restoreConfirmBtn?.addEventListener("click", () => {
         const resolve = this.restoreResolver;
         this.restoreResolver = null;
         this.closeDialog(this.restoreDialog);
-        if (resolve) resolve(true);
+        if (resolve) resolve("replace");
       });
       this.restoreDialog.addEventListener("close", () => {
         if (this.restoreResolver) {
@@ -3553,13 +5716,13 @@ document.addEventListener("DOMContentLoaded", async function () {
           <div class="restore_compare_grid">
             <div class="restore_compare_col">
               <strong>Current Profile</strong>
-              <span>${currentCounts.tasks} tasks · ${currentCounts.habits} habits</span>
-              <span>${currentCounts.routines} routines · ${currentCounts.journal} journal</span>
+              <span>${currentCounts.tasks} tasks · ${currentCounts.goals || 0} goals</span>
+              <span>${currentCounts.habits} habits · ${currentCounts.routines} routines · ${currentCounts.journal} journal</span>
             </div>
             <div class="restore_compare_col">
               <strong>Backup (${escapeHTML(exportedLabel)})</strong>
-              <span>${backupSummary.tasks} tasks · ${backupSummary.habits} habits</span>
-              <span>${backupSummary.routines} routines · ${backupSummary.journal} journal</span>
+              <span>${backupSummary.tasks} tasks · ${backupSummary.goals || 0} goals</span>
+              <span>${backupSummary.habits} habits · ${backupSummary.routines} routines · ${backupSummary.journal} journal</span>
             </div>
           </div>
         `;
@@ -3614,6 +5777,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         currentBackup = {
           counts: {
             tasks: this.store.tasks.filter((t) => t.id !== "general_focus").length + this.store.completedCount,
+            goals: this.store.goals.length,
             routines: this.store.routines.length,
             habits: this.store.habits.length,
             journal: Object.keys(this.store.journal).length
@@ -3621,17 +5785,26 @@ document.addEventListener("DOMContentLoaded", async function () {
         };
       }
 
-      const currentCounts = currentBackup.counts || { tasks: 0, routines: 0, habits: 0, journal: 0 };
-      const hasExistingData = (currentCounts.tasks + currentCounts.routines + currentCounts.habits + currentCounts.journal) > 0;
+      const currentCounts = currentBackup.counts || { tasks: 0, goals: 0, routines: 0, habits: 0, journal: 0 };
+      const hasExistingData = (currentCounts.tasks + (currentCounts.goals || 0) + currentCounts.routines + currentCounts.habits + currentCounts.journal) > 0;
+      let mode = "replace";
       if (hasExistingData) {
-        const confirmed = await this.showRestoreConfirmDialog(currentCounts, validation.summary);
-        if (!confirmed) return;
+        const choice = await this.showRestoreConfirmDialog(currentCounts, validation.summary);
+        if (!choice) return;
+        mode = choice === "merge" ? "merge" : "replace";
       }
 
       try {
-        await Storage.restoreBackup(parsed);
-        this.showToast("Backup restored. Reloading workspace...", "success");
-        setTimeout(() => window.location.reload(), 250);
+        if (mode === "merge") {
+          const stats = await Storage.mergeBackup(parsed);
+          await this.store.reloadStoreSlice("all");
+          this.showToast(`Merged backup (+${stats?.added || 0} added, ${stats?.updated || 0} updated).`, "success");
+          this._refreshActiveViewOnly();
+        } else {
+          await Storage.restoreBackup(parsed);
+          this.showToast("Backup restored. Reloading workspace...", "success");
+          setTimeout(() => window.location.reload(), 250);
+        }
       } catch (err) {
         this.showToast(err?.message || "Restore failed. Existing data was kept intact.", "error");
       }
@@ -3651,12 +5824,18 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.closeDocumentPiP();
       });
       bindClick("timer_restart_btn", () => this.store.restartTimer());
-      bindClick("timer_skip_btn", () => this.store.skipTimerInterval(true));
+      bindClick("timer_skip_btn", () => {
+        const auto = this.store.timer.type === "pomodoro"
+          ? Boolean(this.store.timerPrefs.autoStartBreaks)
+          : Boolean(this.store.timerPrefs.autoStartFocus);
+        this.store.skipTimerInterval(auto);
+      });
       bindClick("timer_pomo_btn", () => this.store.changeTimerType("pomodoro"));
       bindClick("timer_short_btn", () => this.store.changeTimerType("shortBreak"));
       bindClick("timer_long_btn", () => this.store.changeTimerType("longBreak"));
       bindClick("timer_stopwatch_btn", () => this.store.changeTimerType("stopwatch"));
       bindClick("timer_dismiss_alarm_btn", () => this.dismissTimerAlarm());
+      bindClick("timer_snooze_alarm_btn", () => { void this.store.snoozeTimerAlarm(5); });
       bindClick("timer_start_next_btn", () => this.store.startTimer());
 
       if (this.timerPipToggleBtn) {
@@ -3667,55 +5846,56 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       bindClick("btn_timer_dec", () => {
+        if (this.store.timer.type === "stopwatch") return;
         if (this.store.timer.isRunning) {
           this.showToast("Pause timer before adjusting duration", "info");
           return;
         }
-        const next = Math.max(300, this.store.timer.duration - 300);
-        this.store.timer.duration = next;
-        this.store.timer.totalDuration = next;
-        this.updateTimerCountdown(this.store.timer);
+        const next = Math.max(60, this.store.timer.duration - 300);
+        void this.store.setCustomDuration(next);
       });
 
       bindClick("btn_timer_inc", () => {
+        if (this.store.timer.type === "stopwatch") return;
         if (this.store.timer.isRunning) {
           this.showToast("Pause timer before adjusting duration", "info");
           return;
         }
-        const next = Math.min(7200, this.store.timer.duration + 300);
-        this.store.timer.duration = next;
-        this.store.timer.totalDuration = next;
-        this.updateTimerCountdown(this.store.timer);
+        const next = Math.min(10800, this.store.timer.duration + 300);
+        void this.store.setCustomDuration(next);
       });
 
       const openCustomDuration = async () => {
+        if (this._customDurationOpen || this.store.timer.type === "stopwatch") return;
         if (this.store.timer.isRunning) {
           this.showToast("Pause timer before setting custom minutes", "info");
           return;
         }
-        const currentMins = Math.max(1, Math.round(this.store.timer.duration / 60));
-        const raw = await this.showConfirmDialog({
-          title: "Custom Timer Duration",
-          message: "Enter focus duration in minutes (1 to 180).",
-          requireInput: true,
-          inputLabel: "Minutes",
-          inputType: "number",
-          defaultValue: currentMins,
-          okLabel: "Apply"
-        });
-        if (raw === null) return;
-        const mins = parseInt(raw, 10);
-        if (Number.isNaN(mins) || mins < 1 || mins > 180) {
-          this.showToast("Enter a number between 1 and 180", "error");
-          return;
+        this._customDurationOpen = true;
+        try {
+          const currentMins = Math.max(1, Math.round(this.store.timer.duration / 60));
+          const raw = await this.showConfirmDialog({
+            title: "Custom Timer Duration",
+            message: "Enter focus duration in minutes (1 to 180).",
+            requireInput: true,
+            inputLabel: "Minutes",
+            inputType: "number",
+            defaultValue: currentMins,
+            okLabel: "Apply"
+          });
+          if (raw === null) return;
+          const mins = parseInt(raw, 10);
+          if (Number.isNaN(mins) || mins < 1 || mins > 180) {
+            this.showToast("Enter a number between 1 and 180", "error");
+            return;
+          }
+          await this.store.setCustomDuration(mins * 60);
+          this.showToast(`Timer set to ${mins} minutes`, "success");
+        } finally {
+          this._customDurationOpen = false;
         }
-        this.store.timer.duration = mins * 60;
-        this.store.timer.totalDuration = mins * 60;
-        this.updateTimerCountdown(this.store.timer);
-        this.showToast(`Timer set to ${mins} minutes`, "success");
       };
       bindClick("timer_custom_duration_btn", openCustomDuration);
-      bindClick("timer_countdown_text", openCustomDuration);
 
       // Docked Mini-Timer Bar
       if (this.miniTimerToggleBtn) {
@@ -3833,6 +6013,29 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
     }
 
+    populateGoalDropdowns() {
+      const goals = this.store.goals.filter((g) => g && g.status !== "archived");
+      const buildOptions = (selectedVal) => {
+        const list = [...goals];
+        if (selectedVal) {
+          const existing = this.store.getGoalById(selectedVal);
+          if (existing && !list.some((g) => String(g.id) === String(existing.id))) {
+            list.push(existing);
+          }
+        }
+        return `<option value="">No goal</option>` +
+          list.map((g) => `<option value="${escapeHTML(String(g.id))}">${escapeHTML(g.title)}</option>`).join("");
+      };
+
+      ["task_goal", "habit_goal"].forEach((id) => {
+        const sel = document.getElementById(id);
+        if (!sel) return;
+        const prev = sel.value || "";
+        sel.innerHTML = buildOptions(prev);
+        sel.value = prev && this.store.getGoalById(prev) ? prev : "";
+      });
+    }
+
     populateHabitAndRoutineDatalists() {
       const habitList = document.getElementById("habit_category_datalist");
       if (habitList) {
@@ -3867,7 +6070,16 @@ document.addEventListener("DOMContentLoaded", async function () {
       fill("task_recurring", CONFIG_CAPTURE_NEW_GOAL.recurrences);
       fill("routine_color", CONFIG_SCHEDULE_ROUTINE.colors);
       fill("habit_color", CONFIG_CREATE_HABIT.colors);
+    }
 
+    syncSortSelectsUI() {
+      const mode = this.store.taskSortMode || "manual";
+      if (this.todaySortSelect && this.todaySortSelect.value !== mode) {
+        this.todaySortSelect.value = mode;
+      }
+      if (this.planSortSelect && this.planSortSelect.value !== mode) {
+        this.planSortSelect.value = mode;
+      }
     }
 
     syncFilterInputsUI() {
@@ -3881,6 +6093,16 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (this.planFilterPriority) this.planFilterPriority.value = this.store.filters.priority;
       if (this.filterCategory) this.filterCategory.value = this.store.filters.category;
       if (this.planFilterCategory) this.planFilterCategory.value = this.store.filters.category;
+
+      const hasFilters = Boolean(
+        (this.store.filters.search || "").trim() ||
+        (this.store.filters.priority && this.store.filters.priority !== "All") ||
+        (this.store.filters.category && this.store.filters.category !== "All")
+      );
+      if (this.todaySearchTrigger) {
+        this.todaySearchTrigger.classList.toggle("has_active_filters", hasFilters);
+      }
+      this.syncSortSelectsUI();
     }
 
     // -----------------------------------------------------------------------
@@ -3900,10 +6122,12 @@ document.addEventListener("DOMContentLoaded", async function () {
       document.body.classList.toggle("view-timer-active", active === "focus");
       this.updateGlobalStreakBadge();
       this.renderMiniTimerBar(this.store.timer);
+      this.updateBulkActionBarUI();
 
       const titles = {
         today: "Today",
         plan: this.store.planMode === "routine" ? "Daily Rhythm" : "Plan & Pipeline",
+        goals: "Goals",
         habits: this.store.habitsMode === "history" ? "Habit Trajectory" : "Atomic Habits",
         focus: "Flow Timer",
         insights: "Insights",
@@ -3921,6 +6145,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       if (active === "today") this.renderTodayView();
       else if (active === "plan") this.renderPlanView();
+      else if (active === "goals") this.renderGoalsUI();
       else if (active === "habits") this.renderHabitsView();
       else if (active === "focus") this.renderTimerUI(this.store.timer);
       else if (active === "insights") this.renderInsightsUI();
@@ -3938,6 +6163,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.renderTodayCircadianBlocks();
       this.updateTodayMomentumMetrics();
       this.renderTodayHabitStrip();
+      this.renderTodayGoalsStrip();
       this.renderTodayTaskList();
       this.renderEveningClosureCard();
     }
@@ -3968,6 +6194,9 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       if (!nudgeBox) return;
 
+      const pacing = this.store.personalityProfile?.pacing || "adaptive";
+      const coachVoice = this.store.personalityProfile?.coachVoice || "stoic";
+
       if (this.store.timer.isRunning) {
         const activeTask = this.store.timer.activeTaskId ? this.store.getTaskById(this.store.timer.activeTaskId) : null;
         const mins = Math.floor(Math.abs(this.store.timer.duration) / 60);
@@ -3987,7 +6216,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             <div class="nudge_text">
               <span class="nudge_kicker">FLOW SESSION LIVE</span>
               <h3>${escapeHTML(activeTask ? activeTask.title : (this.store.timer.activeTaskTitle || "Deep Focus"))}</h3>
-              <p>${formatted} remaining</p>
+              <p>${formatted} ${this.store.timer.type === "stopwatch" ? "elapsed" : "remaining"}</p>
             </div>
             <div class="nudge_actions">
               <button type="button" class="nudge_focus_btn" data-nudge="goto-timer">Open Timer</button>
@@ -4001,11 +6230,10 @@ document.addEventListener("DOMContentLoaded", async function () {
         for (let i = 0; i < this.store.tasks.length; i++) {
           const t = this.store.tasks[i];
           if (t.id === "general_focus" || t.completed || t.isLater) continue;
+          if (t.dueDate && t.dueDate > todayStr) continue;
           if (!keystone) {
             keystone = t;
-          } else if (t.dueDate <= todayStr && keystone.dueDate > todayStr) {
-            keystone = t;
-          } else if (t.priority === "High" && keystone.priority !== "High" && t.dueDate <= todayStr) {
+          } else if (t.priority === "High" && keystone.priority !== "High") {
             keystone = t;
           }
         }
@@ -4014,6 +6242,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         const miniActionBtn = document.getElementById("keystone_mini_action_btn");
 
         if (keystone) {
+          const focusMins = keystone.estimatedDuration || this.store.getConfiguredMinutes("pomodoro");
           if (miniTitle) miniTitle.textContent = keystone.title;
           if (miniActionBtn) {
             miniActionBtn.textContent = "Focus";
@@ -4021,22 +6250,29 @@ document.addEventListener("DOMContentLoaded", async function () {
             miniActionBtn.setAttribute("data-task-id", String(keystone.id));
           }
 
+          const kicker = pacing === "rule_of_three"
+            ? "RULE OF THREE · TOP KEYSTONE"
+            : (pacing === "momentum" ? "MOMENTUM SPRINT · NEXT UP" : "NEXT UP · KEYSTONE FOCUS");
+          const coachSub = keystone.description
+            ? escapeHTML(keystone.description)
+            : escapeHTML(formatCoachCopy(coachVoice, "heroNudge", { title: keystone.title }) || `${focusMins}m`);
+
           nudgeBox.innerHTML = `
             <div class="dash_nudge_prompt_card">
               <div class="nudge_text">
-                <span class="nudge_kicker">NEXT UP · KEYSTONE FOCUS</span>
+                <span class="nudge_kicker">${kicker}</span>
                 <h3>${escapeHTML(keystone.title)}</h3>
-                <p>${keystone.description ? escapeHTML(keystone.description) : [ `${keystone.estimatedDuration || 25}m`, keystone.category ? escapeHTML(keystone.category) : "" ].filter(Boolean).join(" · ")}</p>
+                <p>${coachSub}</p>
               </div>
               <button type="button" class="nudge_focus_btn" data-nudge="start-keystone" data-task-id="${escapeHTML(String(keystone.id))}">
-                Start ${keystone.estimatedDuration || 25}m Focus
+                Start ${focusMins}m Focus
               </button>
             </div>
           `;
         } else {
           if (miniTitle) miniTitle.textContent = "All priorities cleared";
           if (miniActionBtn) {
-            miniActionBtn.textContent = "Rest";
+            miniActionBtn.textContent = "Focus";
             miniActionBtn.setAttribute("data-nudge", "quick-focus");
           }
 
@@ -4067,7 +6303,10 @@ document.addEventListener("DOMContentLoaded", async function () {
             const id = btn.getAttribute("data-task-id");
             const task = this.store.getTaskById(id);
             this.store.setView("focus");
-            if (task) this.store.startTimer(task.id);
+            if (task) {
+              const dur = (task.estimatedDuration || this.store.getConfiguredMinutes("pomodoro")) * 60;
+              this.store.startTimer(task.id, { mode: "pomodoro", durationSec: dur });
+            }
           } else if (act === "quick-focus") {
             this.store.setView("focus");
             this.store.startTimer();
@@ -4089,7 +6328,10 @@ document.addEventListener("DOMContentLoaded", async function () {
             const id = btn.getAttribute("data-task-id");
             const task = this.store.getTaskById(id);
             this.store.setView("focus");
-            if (task) this.store.startTimer(task.id);
+            if (task) {
+              const dur = (task.estimatedDuration || this.store.getConfiguredMinutes("pomodoro")) * 60;
+              this.store.startTimer(task.id, { mode: "pomodoro", durationSec: dur });
+            }
           }
         });
       }
@@ -4151,7 +6393,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       let todayFocusMin = 0;
       for (let i = 0; i < this.store.tasks.length; i++) {
         const t = this.store.tasks[i];
-        if (t.id !== "general_focus" && !t.completed && !t.isLater && t.dueDate <= todayStr) {
+        if (t.id !== "general_focus" && !t.completed && !t.isLater && (!t.dueDate || t.dueDate <= todayStr)) {
           pendingToday += 1;
         }
         if (Array.isArray(t.focusSessions)) {
@@ -4164,23 +6406,45 @@ document.addEventListener("DOMContentLoaded", async function () {
         }
       }
 
-      // Count tasks completed today from loaded caches or estimate cleanly
+      // Count today's completed tasks cleanly from store.todayCompletedTasks
+      const todayCompList = Array.isArray(this.store.todayCompletedTasks) ? this.store.todayCompletedTasks : [];
       let completedToday = 0;
-      for (const t of this.store.taskMap.values()) {
-        if (t.id !== "general_focus" && t.completed && t.completedDate && getLocalDateString(t.completedDate) === todayStr) {
-          completedToday += 1;
+      const seenCompIds = new Set();
+      for (let i = 0; i < todayCompList.length; i++) {
+        const t = todayCompList[i];
+        if (!t || t.id === "general_focus" || !t.completed) continue;
+        if (t.completedDate && getLocalDateString(t.completedDate) !== todayStr) continue;
+        seenCompIds.add(String(t.id));
+        completedToday += 1;
+        if (Array.isArray(t.focusSessions)) {
+          for (let j = 0; j < t.focusSessions.length; j++) {
+            const fs = t.focusSessions[j];
+            if (fs && fs.startTime && getLocalDateString(fs.startTime) === todayStr) {
+              todayFocusMin += fs.duration || 0;
+            }
+          }
         }
       }
 
       const totalTodayTasks = pendingToday + completedToday;
-      const taskPct = totalTodayTasks > 0 ? Math.min(1, completedToday / totalTodayTasks) : (this.store.completedCount > 0 ? 1 : 0);
+      const taskPct = totalTodayTasks > 0 ? Math.min(1, completedToday / totalTodayTasks) : 0;
 
       let habitsDone = 0;
+      let scheduledHabitsCount = 0;
+      let scheduledDone = 0;
       for (let i = 0; i < this.store.habits.length; i++) {
         const h = this.store.habits[i];
-        if (h.history && h.history[todayStr] === true) habitsDone += 1;
+        const isSched = isHabitScheduledOnDate(h, todayStr);
+        const isDone = Boolean(h.history && h.history[todayStr] === true);
+        if (isDone) habitsDone += 1;
+        if (isSched) {
+          scheduledHabitsCount += 1;
+          if (isDone) scheduledDone += 1;
+        }
       }
-      const habitPct = this.store.habits.length > 0 ? Math.min(1, habitsDone / this.store.habits.length) : 0;
+      const habitDenom = scheduledHabitsCount > 0 ? scheduledHabitsCount : this.store.habits.length;
+      const habitNum = scheduledHabitsCount > 0 ? scheduledDone : habitsDone;
+      const habitPct = habitDenom > 0 ? Math.min(1, habitNum / habitDenom) : 0;
 
       // Focus target: 50 mins/day contributes 20% to Daily Momentum Score
       const focusPct = Math.min(1, todayFocusMin / 50);
@@ -4216,7 +6480,11 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (!list) return;
 
       const todayStr = getLocalDateString();
-      const habits = this.store.habits;
+      const habits = [...this.store.habits].sort((a, b) => {
+        const sA = isHabitScheduledOnDate(a, todayStr) ? 0 : 1;
+        const sB = isHabitScheduledOnDate(b, todayStr) ? 0 : 1;
+        return sA - sB;
+      });
       let done = 0;
 
       if (habits.length === 0) {
@@ -4226,23 +6494,36 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       let html = "";
+      let scheduledTotal = 0;
+      let scheduledDone = 0;
       for (let i = 0; i < habits.length; i++) {
         const h = habits[i];
+        const scheduled = isHabitScheduledOnDate(h, todayStr);
         const isDone = Boolean(h.history && h.history[todayStr] === true);
         if (isDone) done += 1;
+        if (scheduled) {
+          scheduledTotal += 1;
+          if (isDone) scheduledDone += 1;
+        }
+        const optionalChip = !scheduled && h.scheduleType !== "weekly_target"
+          ? `<span class="habit_optional_chip">Optional</span>`
+          : "";
         html += `
           <button type="button"
-            class="habit_strip_row color-${escapeHTML(h.color || "indigo")} ${isDone ? "completed" : ""}"
-            id="habit_checkbox_${escapeHTML(h.id)}_${todayStr}"
+            class="habit_strip_row color-${escapeHTML(h.color || "indigo")} ${isDone ? "completed" : ""} ${scheduled ? "" : "is-unscheduled"}"
+            id="today_habit_checkbox_${escapeHTML(h.id)}_${todayStr}"
             data-habit-id="${escapeHTML(h.id)}"
             aria-pressed="${isDone}">
             <span class="habit_strip_check">${isDone ? "✓" : ""}</span>
             <span class="habit_strip_label">${escapeHTML(h.title)}</span>
+            ${optionalChip}
             <span class="habit_strip_streak">${h.streak || 0}d</span>
           </button>
         `;
       }
-      if (countEl) countEl.textContent = `${done}/${habits.length}`;
+      if (countEl) {
+        countEl.textContent = scheduledTotal > 0 ? `${scheduledDone}/${scheduledTotal}` : `${done}/${habits.length}`;
+      }
       list.innerHTML = html;
     }
 
@@ -4258,12 +6539,15 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       const hour = new Date().getHours();
       let pendingToday = 0;
-      let completedToday = 0;
-      for (const t of this.store.taskMap.values()) {
-        if (t.id === "general_focus") continue;
-        if (!t.completed && !t.isLater && t.dueDate <= todayStr) pendingToday += 1;
-        if (t.completed && t.completedDate && getLocalDateString(t.completedDate) === todayStr) completedToday += 1;
+      for (let i = 0; i < this.store.tasks.length; i++) {
+        const t = this.store.tasks[i];
+        if (t.id !== "general_focus" && !t.completed && !t.isLater && (!t.dueDate || t.dueDate <= todayStr)) {
+          pendingToday += 1;
+        }
       }
+      const completedToday = (this.store.todayCompletedTasks || []).filter(
+        (t) => t && t.id !== "general_focus" && t.completed && (!t.completedDate || getLocalDateString(t.completedDate) === todayStr)
+      ).length;
       const total = pendingToday + completedToday;
       const ratio = total > 0 ? completedToday / total : 0;
 
@@ -4292,15 +6576,15 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (filterMode === "later") {
           if (!t.isLater) continue;
         } else if (filterMode === "high") {
-          if (t.isLater || t.priority !== "High") continue;
+          if (t.isLater || t.priority !== "High" || (t.dueDate && t.dueDate > todayStr)) continue;
         } else if (filterMode === "today") {
-          if (t.isLater || t.dueDate > todayStr) continue;
+          if (t.isLater || (t.dueDate && t.dueDate > todayStr)) continue;
         } else if (filterMode === "tomorrow") {
           if (t.isLater || t.dueDate !== tomorrowStr) continue;
         } else if (filterMode === "upcoming") {
           if (t.isLater || !(t.dueDate > todayStr && t.dueDate <= upcomingEndStr)) continue;
         } else if (filterMode === "overdue") {
-          if (t.isLater || t.dueDate >= todayStr) continue;
+          if (t.isLater || !t.dueDate || t.dueDate >= todayStr) continue;
         } else if (filterMode === "all") {
           if (t.isLater) continue;
         }
@@ -4313,8 +6597,11 @@ document.addEventListener("DOMContentLoaded", async function () {
         result.push(t);
       }
 
-      // Fast O(N log N) numeric sort (O(1) AI rank lookup via Map)
-      if ((filterMode === "today" || filterMode === "all") && Array.isArray(this.todayAITaskOrder) && this.todayAITaskOrder.length > 0) {
+      const sortMode = this.store.taskSortMode || "manual";
+      const useAIOrder = (filterMode === "today" || filterMode === "all") &&
+        Array.isArray(this.todayAITaskOrder) && this.todayAITaskOrder.length > 0 && sortMode === "manual";
+
+      if (useAIOrder) {
         const rankMap = new Map();
         for (let i = 0; i < this.todayAITaskOrder.length; i++) {
           rankMap.set(String(this.todayAITaskOrder[i]), i);
@@ -4323,16 +6610,58 @@ document.addEventListener("DOMContentLoaded", async function () {
           const rA = rankMap.has(String(a.id)) ? rankMap.get(String(a.id)) : 1e9;
           const rB = rankMap.has(String(b.id)) ? rankMap.get(String(b.id)) : 1e9;
           if (rA !== rB) return rA - rB;
+          return this.store.getEffectiveSortOrder(a) - this.store.getEffectiveSortOrder(b);
+        });
+      } else if (sortMode === "priority") {
+        const priRank = { High: 0, Medium: 1, Low: 2 };
+        result.sort((a, b) => {
+          const pA = priRank[a.priority] ?? 1;
+          const pB = priRank[b.priority] ?? 1;
+          if (pA !== pB) return pA - pB;
+          const sA = this.store.getEffectiveSortOrder(a);
+          const sB = this.store.getEffectiveSortOrder(b);
+          if (sA !== sB) return sA - sB;
           return (b._createdAtMs || 0) - (a._createdAtMs || 0);
         });
-      } else {
+      } else if (sortMode === "dueDate") {
+        result.sort((a, b) => {
+          const dA = a.dueDate || "9999-99-99";
+          const dB = b.dueDate || "9999-99-99";
+          if (dA !== dB) return dA.localeCompare(dB);
+          const tA = a.dueTime || "99:99";
+          const tB = b.dueTime || "99:99";
+          if (tA !== tB) return tA.localeCompare(tB);
+          return this.store.getEffectiveSortOrder(a) - this.store.getEffectiveSortOrder(b);
+        });
+      } else if (sortMode === "duration") {
+        result.sort((a, b) => {
+          const dA = Number(a.estimatedDuration || 25);
+          const dB = Number(b.estimatedDuration || 25);
+          if (dA !== dB) return dA - dB;
+          return (b._createdAtMs || 0) - (a._createdAtMs || 0);
+        });
+      } else if (sortMode === "title") {
+        result.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+      } else if (sortMode === "created") {
         result.sort((a, b) => (b._createdAtMs || 0) - (a._createdAtMs || 0));
+      } else {
+        result.sort((a, b) => {
+          const sA = this.store.getEffectiveSortOrder(a);
+          const sB = this.store.getEffectiveSortOrder(b);
+          if (sA !== sB) return sA - sB;
+          return (b._createdAtMs || 0) - (a._createdAtMs || 0);
+        });
       }
 
       return result;
     }
 
     buildPriorityVirtualItems(tasks) {
+      const sortMode = this.store.taskSortMode || "manual";
+      if (sortMode !== "manual" && sortMode !== "priority") {
+        return [...tasks];
+      }
+
       const buckets = { High: [], Medium: [], Low: [] };
       for (let i = 0; i < tasks.length; i++) {
         const p = buckets[tasks[i].priority] ? tasks[i].priority : "Medium";
