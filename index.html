@@ -42,6 +42,10 @@
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
           <span>Plan</span>
         </button>
+        <button type="button" class="nav_tab" data-view="goals">
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>
+          <span>Goals</span>
+        </button>
         <button type="button" class="nav_tab" data-view="habits">
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2.1l4 4-4 4"/><path d="M3 12.2v-2a4 4 0 0 1 4-4h14"/><path d="M7 21.9l-4-4 4-4"/><path d="M21 11.8v2a4 4 0 0 1-4 4H3"/></svg>
           <span>Habits</span>
@@ -95,7 +99,7 @@
           <span id="streak_count" class="tabular_num">0</span>
         </button>
 
-        <button type="button" id="header_gemini_live_btn" class="icon_btn" aria-label="Voice Companion" title="Voice Companion" hidden>
+        <button type="button" id="header_gemini_live_btn" class="icon_btn" aria-label="Voice Companion" title="Voice Companion">
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
         </button>
 
@@ -107,6 +111,10 @@
 
     <!-- MORE OVERFLOW POPOVER MENU -->
     <nav id="more_nav_popover" class="popover_menu" popover="auto" aria-label="More views">
+      <button type="button" class="popover_item nav_tab" data-view="goals">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>
+        <span>Goals</span>
+      </button>
       <button type="button" class="popover_item nav_tab" data-view="insights">
         <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
         <span>Insights</span>
@@ -221,6 +229,16 @@
             <button type="button" class="filter_pill" data-today-filter="completed">Done</button>
           </div>
           <div class="today_toolbar_actions">
+            <label for="today_sort_select" class="visually-hidden">Sort Today tasks</label>
+            <select id="today_sort_select" class="field_select compact_sort_select" aria-label="Sort Today tasks" title="Sort tasks">
+              <option value="manual">Sort: Manual</option>
+              <option value="priority">Sort: Priority</option>
+              <option value="dueDate">Sort: Due date</option>
+              <option value="duration">Sort: Duration</option>
+              <option value="title">Sort: Title</option>
+              <option value="created">Sort: Newest</option>
+            </select>
+            <button type="button" id="today_bulk_select_btn" class="btn btn_xs btn_ghost bulk_toggle_btn" aria-pressed="false" title="Select multiple tasks">Select</button>
             <button type="button" id="today_standup_export_btn" class="icon_btn icon_btn_sm" aria-label="Copy daily standup to clipboard" title="Copy Standup Markdown">
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/><path d="M9 14l2 2 4-4"/></svg>
             </button>
@@ -360,6 +378,18 @@
               <div id="today_habit_strip_list" class="habit_strip_list"></div>
             </section>
 
+            <!-- ACTIVE GOALS STRIP -->
+            <section id="today_goals_strip_section" class="surface_card goal_strip_card" aria-label="Active Goals" hidden>
+              <div class="section_row_head">
+                <div class="section_row_title">
+                  <h2>Goals</h2>
+                  <span id="today_goals_strip_count" class="count_chip tabular_num">0</span>
+                </div>
+                <button type="button" id="today_goals_view_all_btn" class="link_btn">Manage</button>
+              </div>
+              <div id="today_goals_strip_list" class="goal_strip_list"></div>
+            </section>
+
             <!-- CONTEXTUAL EVENING CLOSURE RITUAL (SHOWN EVENING OR >= 80% DONE) -->
             <section id="evening_closure_card" class="surface_card evening_closure_card" hidden aria-label="Evening Closure">
               <div class="section_row_head">
@@ -374,10 +404,10 @@
                 <input type="text" id="evening_closure_win_input" class="field_input" placeholder="What moved the needle today?" autocomplete="off">
               </div>
               <div id="evening_closure_mood_group" class="mood_pills_row" role="group" aria-label="Evening mood">
-                <button type="button" class="mood_pill" data-mood="Energized">Energized</button>
-                <button type="button" class="mood_pill active" data-mood="Steady">Steady</button>
-                <button type="button" class="mood_pill" data-mood="Stretched">Stretched</button>
-                <button type="button" class="mood_pill" data-mood="Drained">Drained</button>
+                <button type="button" class="mood_pill" data-mood="energized">Energized</button>
+                <button type="button" class="mood_pill active" data-mood="calm">Calm</button>
+                <button type="button" class="mood_pill" data-mood="peaceful">Peaceful</button>
+                <button type="button" class="mood_pill" data-mood="tired">Tired</button>
               </div>
               <button type="button" id="evening_closure_commit_btn" class="btn btn_primary btn_block">Save Closure &amp; Unwind</button>
             </section>
@@ -431,6 +461,16 @@
               <select id="plan_filter_category" class="field_select">
                 <option value="All">All Tags</option>
               </select>
+              <label for="plan_sort_select" class="visually-hidden">Sort pipeline tasks</label>
+              <select id="plan_sort_select" class="field_select compact_sort_select" aria-label="Sort pipeline tasks" title="Sort tasks">
+                <option value="manual">Sort: Manual</option>
+                <option value="priority">Sort: Priority</option>
+                <option value="dueDate">Sort: Due date</option>
+                <option value="duration">Sort: Duration</option>
+                <option value="title">Sort: Title</option>
+                <option value="created">Sort: Newest</option>
+              </select>
+              <button type="button" id="plan_bulk_select_btn" class="btn btn_xs btn_ghost bulk_toggle_btn" aria-pressed="false" title="Select multiple tasks">Select</button>
             </div>
           </div>
 
@@ -711,7 +751,7 @@
             <button type="button" id="timer_play_btn" class="timer_play_pause_btn" aria-label="Start focus timer" title="Start (Space)"><span>Start</span>
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
             </button>
-            <button type="button" id="timer_pause_btn" class="timer_play_pause_btn" aria-label="Pause focus timer" title="Pause (Space)" hidden><span>Pause</span>
+            <button type="button" id="timer_pause_btn" class="timer_play_pause_btn" aria-label="Pause focus timer" title="Pause (Space)"><span>Pause</span>
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><rect x="5" y="3" width="5" height="18" rx="1.5"/><rect x="14" y="3" width="5" height="18" rx="1.5"/></svg>
             </button>
             <button type="button" id="btn_timer_inc" class="timer_dur_btn" aria-label="Increase 5 minutes">+5m</button>
@@ -740,6 +780,7 @@
           </div>
           <div class="timer_alarm_actions">
             <button type="button" id="timer_dismiss_alarm_btn" class="btn btn_sm btn_secondary">Dismiss</button>
+            <button type="button" id="timer_snooze_alarm_btn" class="btn btn_sm btn_secondary">Snooze 5m</button>
             <button type="button" id="timer_start_next_btn" class="btn btn_sm btn_primary" hidden>Start Next</button>
           </div>
         </div>
@@ -799,7 +840,38 @@
             <p class="section_sub">Logged timer intervals and task links</p>
             <div id="focus_sessions_table" class="sessions_table_box"></div>
           </div>
+
+          <div class="surface_card chart_card">
+            <h3>Goal Progress</h3>
+            <p class="section_sub">Active goal rollups and milestone completion</p>
+            <div id="insights_goals_summary" class="insights_goals_summary"></div>
+          </div>
         </div>
+      </section>
+
+      <!-- =================================================================
+           PANEL 5B: GOALS
+           ================================================================= -->
+      <section id="goals_panel" class="app_panel" data-panel="goals" hidden>
+        <div class="goals_workspace_bar">
+          <div id="goals_filter_pills" class="filter_pill_strip" role="group" aria-label="Filter goals">
+            <button type="button" class="filter_pill active" data-goals-filter="active">Active</button>
+            <button type="button" class="filter_pill" data-goals-filter="completed">Completed</button>
+            <button type="button" class="filter_pill" data-goals-filter="archived">Archived</button>
+            <button type="button" class="filter_pill" data-goals-filter="all">All</button>
+          </div>
+          <div class="goals_toolbar_actions">
+            <div class="search_popover_field goals_search_field">
+              <label for="goals_search_input" class="visually-hidden">Search goals</label>
+              <svg aria-hidden="true" focusable="false" class="search_field_icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input type="search" id="goals_search_input" class="field_input search_input" placeholder="Search goals…" autocomplete="off">
+            </div>
+            <button type="button" id="goals_add_btn" class="btn btn_primary">+ New Goal</button>
+          </div>
+        </div>
+
+        <div id="goals_list_container" class="goals_list_grid"></div>
+        <div id="goals_empty_state" class="empty_state" hidden></div>
       </section>
 
       <!-- =================================================================
@@ -814,11 +886,32 @@
       </section>
 
       <!-- =================================================================
-           PANEL 7: SETTINGS
+           PANEL 7: SETTINGS (DYNAMICALLY RENDERED BY script.js)
            ================================================================= -->
-      <section id="settings_panel" class="app_panel" data-panel="settings" hidden></section>
+      <section id="settings_panel" class="app_panel" data-panel="settings" hidden>
+        <div id="settings_timer_prefs_mount" hidden></div>
+        <div id="settings_chimes_mount" hidden></div>
+        <div id="settings_sync_mount" hidden></div>
+      </section>
 
     </main>
+
+    <!-- STICKY BULK ACTION BAR (VISIBLE IN MULTI-SELECT MODE) -->
+    <aside id="bulk_action_bar" class="bulk_action_bar" aria-label="Bulk task actions" hidden>
+      <div class="bulk_action_summary">
+        <span id="bulk_selected_count" class="bulk_count_pill tabular_num">0 selected</span>
+        <button type="button" id="bulk_select_all_btn" class="btn btn_xs btn_ghost" data-bulk-action="select-all">Select All</button>
+      </div>
+      <div class="bulk_action_buttons">
+        <button type="button" id="bulk_complete_btn" class="btn btn_xs btn_primary" data-bulk-action="complete">Complete</button>
+        <button type="button" id="bulk_today_btn" class="btn btn_xs btn_secondary" data-bulk-action="today">Today</button>
+        <button type="button" id="bulk_tomorrow_btn" class="btn btn_xs btn_secondary" data-bulk-action="tomorrow">Tomorrow</button>
+        <button type="button" id="bulk_later_btn" class="btn btn_xs btn_secondary" data-bulk-action="later">Backlog</button>
+        <button type="button" id="bulk_tag_goal_btn" class="btn btn_xs btn_secondary" data-bulk-action="set-goal">Set Goal/Tag</button>
+        <button type="button" id="bulk_delete_btn" class="btn btn_xs btn_danger" data-bulk-action="delete">Delete</button>
+        <button type="button" id="bulk_cancel_btn" class="btn btn_xs btn_ghost" data-bulk-action="cancel" aria-label="Exit bulk selection">Done</button>
+      </div>
+    </aside>
 
     <!-- PERSISTENT DOCKED MINI-TIMER BAR (VISIBLE WHEN TIMER RUNS OUTSIDE FOCUS VIEW) -->
     <aside id="mini_timer_bar" class="mini_timer_bar" aria-label="Active focus session" hidden>
@@ -847,6 +940,10 @@
       <button type="button" class="nav_tab" data-view="plan">
         <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
         <span>Plan</span>
+      </button>
+      <button type="button" class="nav_tab" data-view="goals">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>
+        <span>Goals</span>
       </button>
       <button type="button" class="nav_tab" data-view="habits">
         <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2.1l4 4-4 4"/><path d="M3 12.2v-2a4 4 0 0 1 4-4h14"/><path d="M7 21.9l-4-4 4-4"/><path d="M21 11.8v2a4 4 0 0 1-4 4H3"/></svg>
@@ -896,6 +993,10 @@
       </div>
       <label for="task_due_date" class="visually-hidden">Custom due date</label>
       <input type="date" id="task_due_date" class="field_input" hidden>
+      <div class="form_group task_due_time_group">
+        <label for="task_due_time" class="field_label">Reminder time (optional)</label>
+        <input type="time" id="task_due_time" class="field_input">
+      </div>
     </div>
 
     <details id="sheet_advanced_details" class="disclosure_box">
@@ -946,13 +1047,44 @@
           </div>
         </div>
         <div class="form_group">
+          <label for="task_goal" class="field_label">Linked Goal</label>
+          <select id="task_goal" class="field_select">
+            <option value="">No goal</option>
+          </select>
+        </div>
+
+        <div class="form_group">
           <label for="task_recurring" class="field_label">Repeat</label>
           <select id="task_recurring" class="field_select">
             <option value="none" selected>Does not repeat</option>
             <option value="daily">Daily</option>
+            <option value="weekdays">Weekdays (Mon–Fri)</option>
             <option value="weekly">Weekly</option>
+            <option value="biweekly">Every 2 weeks</option>
             <option value="monthly">Monthly</option>
+            <option value="yearly">Yearly</option>
+            <option value="custom">Custom interval…</option>
           </select>
+        </div>
+
+        <div id="task_recurring_custom_group" class="form_row_2" hidden>
+          <div class="form_group">
+            <label for="task_recurring_interval" class="field_label">Every</label>
+            <input type="number" id="task_recurring_interval" class="field_input" min="1" max="365" value="2">
+          </div>
+          <div class="form_group">
+            <label for="task_recurring_unit" class="field_label">Unit</label>
+            <select id="task_recurring_unit" class="field_select">
+              <option value="days">Days</option>
+              <option value="weeks" selected>Weeks</option>
+              <option value="months">Months</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="task_recurring_end_group" class="form_group" hidden>
+          <label for="task_recurring_end_date" class="field_label">End repeat on (optional)</label>
+          <input type="date" id="task_recurring_end_date" class="field_input">
         </div>
       </div>
     </details>
@@ -969,7 +1101,12 @@
 <dialog id="routine_dialog" class="aurora_dialog sheet_dialog" closedby="any" aria-labelledby="routine_sheet_title">
   <div class="dialog_header">
     <h2 id="routine_sheet_title">Add Circadian Block</h2>
-    <button type="button" id="close_routine_sheet" class="icon_btn icon_btn_sm" aria-label="Close block editor">✕</button>
+    <div class="dialog_header_actions">
+      <button type="button" id="routine_sheet_delete_btn" class="icon_btn icon_btn_sm danger_ghost" aria-label="Delete block" title="Delete block" hidden>
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+      </button>
+      <button type="button" id="close_routine_sheet" class="icon_btn icon_btn_sm" aria-label="Close block editor">✕</button>
+    </div>
   </div>
 
   <form id="routine_sheet_form" class="dialog_form">
@@ -1046,7 +1183,12 @@
 <dialog id="habit_dialog" class="aurora_dialog sheet_dialog" closedby="any" aria-labelledby="habit_sheet_title">
   <div class="dialog_header">
     <h2 id="habit_sheet_title">New Daily Ritual</h2>
-    <button type="button" id="close_habit_sheet" class="icon_btn icon_btn_sm" aria-label="Close habit editor">✕</button>
+    <div class="dialog_header_actions">
+      <button type="button" id="habit_sheet_delete_btn" class="icon_btn icon_btn_sm danger_ghost" aria-label="Delete habit" title="Delete habit" hidden>
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+      </button>
+      <button type="button" id="close_habit_sheet" class="icon_btn icon_btn_sm" aria-label="Close habit editor">✕</button>
+    </div>
   </div>
 
   <form id="habit_sheet_form" class="dialog_form">
@@ -1071,8 +1213,125 @@
       </div>
     </div>
 
+    <div class="form_row_2">
+      <div class="form_group">
+        <label for="habit_schedule_type" class="field_label">Schedule</label>
+        <select id="habit_schedule_type" class="field_select">
+          <option value="daily" selected>Every day</option>
+          <option value="weekdays">Weekdays (Mon–Fri)</option>
+          <option value="custom_days">Specific days</option>
+          <option value="weekly_target">Weekly target</option>
+        </select>
+      </div>
+      <div class="form_group">
+        <label for="habit_goal" class="field_label">Linked Goal</label>
+        <select id="habit_goal" class="field_select">
+          <option value="">No goal</option>
+        </select>
+      </div>
+    </div>
+
+    <fieldset id="habit_schedule_days_group" class="form_fieldset" hidden>
+      <legend class="field_label">Scheduled Days</legend>
+      <div class="weekday_checks_row">
+        <label class="day_check"><input type="checkbox" name="habit_schedule_days" value="Mon"><span>Mon</span></label>
+        <label class="day_check"><input type="checkbox" name="habit_schedule_days" value="Tue"><span>Tue</span></label>
+        <label class="day_check"><input type="checkbox" name="habit_schedule_days" value="Wed"><span>Wed</span></label>
+        <label class="day_check"><input type="checkbox" name="habit_schedule_days" value="Thu"><span>Thu</span></label>
+        <label class="day_check"><input type="checkbox" name="habit_schedule_days" value="Fri"><span>Fri</span></label>
+        <label class="day_check"><input type="checkbox" name="habit_schedule_days" value="Sat"><span>Sat</span></label>
+        <label class="day_check"><input type="checkbox" name="habit_schedule_days" value="Sun"><span>Sun</span></label>
+      </div>
+    </fieldset>
+
+    <div id="habit_weekly_target_group" class="form_group" hidden>
+      <label for="habit_weekly_target" class="field_label">Times per week</label>
+      <select id="habit_weekly_target" class="field_select">
+        <option value="1">1 day / week</option>
+        <option value="2">2 days / week</option>
+        <option value="3" selected>3 days / week</option>
+        <option value="4">4 days / week</option>
+        <option value="5">5 days / week</option>
+        <option value="6">6 days / week</option>
+        <option value="7">7 days / week</option>
+      </select>
+    </div>
+
     <div class="dialog_footer">
       <button type="submit" id="habit_sheet_submit" class="btn btn_primary btn_block">Save Ritual</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 3B. GOAL CREATE / EDIT DIALOG -->
+<dialog id="goal_dialog" class="aurora_dialog sheet_dialog" closedby="any" aria-labelledby="goal_sheet_title">
+  <div class="dialog_header">
+    <h2 id="goal_sheet_title">New Goal</h2>
+    <div class="dialog_header_actions">
+      <button type="button" id="goal_sheet_delete_btn" class="icon_btn icon_btn_sm danger_ghost" aria-label="Delete goal" title="Delete goal" hidden>
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+      </button>
+      <button type="button" id="close_goal_sheet" class="icon_btn icon_btn_sm" aria-label="Close goal editor">✕</button>
+    </div>
+  </div>
+
+  <form id="goal_sheet_form" class="dialog_form">
+    <div class="form_group">
+      <label for="goal_title" class="field_label">Goal Title</label>
+      <input type="text" id="goal_title" class="field_input field_input_lg" placeholder="What outcome are you building?" required autocomplete="off">
+    </div>
+
+    <div class="form_group">
+      <label for="goal_desc" class="field_label">Why / Outcome Notes</label>
+      <textarea id="goal_desc" class="field_textarea" rows="2" placeholder="Success criteria or motivation…"></textarea>
+    </div>
+
+    <div class="form_row_2">
+      <div class="form_group">
+        <label for="goal_target_date" class="field_label">Target Date</label>
+        <input type="date" id="goal_target_date" class="field_input">
+      </div>
+      <div class="form_group">
+        <label for="goal_category" class="field_label">Tag</label>
+        <input type="text" id="goal_category" class="field_input" placeholder="Category (optional)" list="goal_category_datalist" autocomplete="off">
+        <datalist id="goal_category_datalist"></datalist>
+      </div>
+    </div>
+
+    <div class="form_row_2">
+      <div class="form_group">
+        <label for="goal_color" class="field_label">Color</label>
+        <select id="goal_color" class="field_select">
+          <option value="indigo" selected>Violet</option>
+          <option value="emerald">Pine</option>
+          <option value="rose">Terracotta</option>
+          <option value="amber">Solar</option>
+        </select>
+      </div>
+      <div class="form_group">
+        <label for="goal_status" class="field_label">Status</label>
+        <select id="goal_status" class="field_select">
+          <option value="active" selected>Active</option>
+          <option value="completed">Completed</option>
+          <option value="archived">Archived</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form_group">
+      <span class="field_label">Milestones</span>
+      <div id="goal_milestones_editor" class="goal_milestones_editor"></div>
+      <div class="goal_milestone_add_row">
+        <label for="goal_milestone_add_input" class="visually-hidden">New milestone title</label>
+        <input type="text" id="goal_milestone_add_input" class="field_input" placeholder="Add milestone…" autocomplete="off">
+        <button type="button" id="goal_milestone_add_btn" class="btn btn_sm btn_secondary">Add</button>
+      </div>
+    </div>
+
+    <p id="goal_save_error" role="alert" hidden></p>
+    <div class="dialog_footer">
+      <button type="button" id="btn_cancel_goal_sheet" class="btn btn_secondary">Cancel</button>
+      <button type="submit" id="goal_sheet_submit" class="btn btn_primary">Save Goal</button>
     </div>
   </form>
 </dialog>
@@ -1159,6 +1418,12 @@
       <label id="confirm_input_label" for="confirm_dialog_input" class="field_label">Value</label>
       <input type="text" id="confirm_dialog_input" class="field_input" autocomplete="off">
     </div>
+    <div id="confirm_dialog_checkbox_wrap" class="confirm_checkbox_wrap" hidden>
+      <label class="confirm_checkbox_label" for="confirm_dialog_checkbox">
+        <input type="checkbox" id="confirm_dialog_checkbox">
+        <span id="confirm_dialog_checkbox_label">Also delete synced cloud data</span>
+      </label>
+    </div>
     <div class="dialog_footer">
       <button type="button" id="confirm_cancel_btn" class="btn btn_secondary">Cancel</button>
       <button type="submit" id="confirm_ok_btn" class="btn btn_primary">Confirm</button>
@@ -1167,19 +1432,21 @@
 </dialog>
 
 <!-- 7. BACKUP RESTORE CONFIRMATION DIALOG -->
-<dialog id="restore_confirm_dialog" class="aurora_dialog center_dialog compact_dialog" closedby="any" aria-labelledby="restore_dialog_title">
+<dialog id="restore_confirm_dialog" class="aurora_dialog center_dialog" closedby="any" aria-labelledby="restore_dialog_title">
   <div class="dialog_form">
     <div class="dialog_header">
-      <h2 id="restore_dialog_title">Replace Local Data with Backup?</h2>
+      <h2 id="restore_dialog_title">Restore Backup Data</h2>
     </div>
-    <p id="restore_dialog_message" class="dialog_message">This profile already contains planner data. Restoring replaces all current tasks, routines, habits, journal entries, and preferences.</p>
+    <p id="restore_dialog_message" class="dialog_message">This profile already contains planner data. Choose whether to merge incoming items into your current profile or replace all local data.</p>
     <div id="restore_comparison_box" class="restore_comparison_box"></div>
+    <p id="restore_sync_pause_notice" class="field_hint restore_sync_notice">Note: Replacing all local data pauses Chrome Sync so you can review before re-enabling sync.</p>
     <div class="restore_dialog_actions">
       <button type="button" id="restore_download_first_btn" class="btn btn_secondary btn_block">Download current backup first</button>
     </div>
-    <div class="dialog_footer">
+    <div class="dialog_footer restore_dialog_footer">
       <button type="button" id="restore_cancel_btn" class="btn btn_secondary">Cancel</button>
-      <button type="button" id="restore_confirm_btn" class="btn btn_danger">Replace and Restore</button>
+      <button type="button" id="restore_merge_btn" class="btn btn_primary">Merge into Current Profile</button>
+      <button type="button" id="restore_confirm_btn" class="btn btn_danger">Replace All Local Data</button>
     </div>
   </div>
 </dialog>
@@ -1189,6 +1456,7 @@
 <div id="sr_assertive_region" class="visually-hidden" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
 <!-- STRICT MV3-SAFE CLASSIC SCRIPT LOAD ORDER -->
+<script src="sync_engine.js"></script>
 <script src="storage.js"></script>
 <script src="virtual_list.js"></script>
 <script src="script.js"></script>
