@@ -67,12 +67,14 @@
 
       this._rafId = 0;
       this._needsLayout = false;
+      this._needsReposition = false;
       this._swipeState = null;
 
       // Setup DOM mount spacer
       this.container.innerHTML = "";
       this.spacer = document.createElement("div");
       this.spacer.className = "avl_spacer";
+      this.spacer.setAttribute("role", "list");
       this.spacer.style.position = "relative";
       this.spacer.style.width = "100%";
       this.spacer.style.minHeight = "0px";
@@ -128,6 +130,7 @@
         }
         if (changed) {
           this._needsLayout = true;
+          this._needsReposition = true;
           this._scheduleRender();
         }
       });
@@ -227,6 +230,7 @@
         entry.item = updatedItem;
         this._applyItemContent(entry.slot, updatedItem, index, true);
         this._needsLayout = true;
+        this._needsReposition = true;
         this._scheduleRender();
       }
       return true;
@@ -389,6 +393,7 @@
       this.totalHeight = y;
       this.spacer.style.height = `${Math.ceil(y)}px`;
       this._needsLayout = false;
+      this._needsReposition = true;
     }
 
     _findIndexForOffset(targetY) {
@@ -449,6 +454,7 @@
     _renderVisibleWindow(forceReposition) {
       const n = this.items.length;
       if (n === 0) return;
+      if (this.container.getClientRects().length === 0) return;
 
       const { scrollTop, viewportHeight, containerOffset } = this._getViewportMetrics();
       const visibleTop = Math.max(0, scrollTop - containerOffset);
@@ -462,6 +468,7 @@
 
       if (
         !forceReposition &&
+        !this._needsReposition &&
         startIndex === this.lastRange.start &&
         endIndex === this.lastRange.end
       ) {
@@ -493,6 +500,9 @@
         if (!entry) {
           const slot = document.createElement("div");
           slot.className = "avl_item";
+          slot.setAttribute("role", "listitem");
+          slot.setAttribute("aria-posinset", String(i + 1));
+          slot.setAttribute("aria-setsize", String(n));
           slot.dataset.avlKey = key;
           slot.dataset.avlIndex = String(i);
           slot.style.position = "absolute";
@@ -514,12 +524,17 @@
         } else {
           entry.index = i;
           entry.slot.dataset.avlIndex = String(i);
+          entry.slot.setAttribute("role", "listitem");
+          entry.slot.setAttribute("aria-posinset", String(i + 1));
+          entry.slot.setAttribute("aria-setsize", String(n));
           if (entry.offsetY !== offsetY) {
             entry.offsetY = offsetY;
             entry.slot.style.transform = `translate3d(0, ${offsetY}px, 0)`;
           }
         }
       }
+
+      this._needsReposition = false;
 
       if (fragment.childNodes.length > 0) {
         this.spacer.appendChild(fragment);
@@ -653,8 +668,8 @@
 
     _handlePointerDown(e) {
       if (!this.enableSwipe) return;
-      if (e.pointerType === "mouse" && e.button !== 0) return;
-      if (e.target.closest("button, input, textarea, select, a")) return;
+      if (e.pointerType === "mouse") return;
+      if (e.target.closest("button, input, textarea, select, a, .drag_handle_btn")) return;
 
       const resolved = this._resolveSlotFromEvent(e);
       if (!resolved) return;
@@ -682,6 +697,17 @@
     _handlePointerMove(e) {
       const st = this._swipeState;
       if (!st || st.pointerId !== e.pointerId) return;
+
+      if (typeof window !== "undefined" && window.getSelection?.().toString().length > 0) {
+        if (st.active) {
+          st.content.style.transition = "";
+          st.content.style.transform = "translate3d(0, 0, 0)";
+          if (st.leftBg) st.leftBg.style.opacity = "0";
+          if (st.rightBg) st.rightBg.style.opacity = "0";
+        }
+        this._swipeState = null;
+        return;
+      }
 
       const dx = e.clientX - st.startX;
       const dy = e.clientY - st.startY;
