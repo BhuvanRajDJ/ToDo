@@ -29,6 +29,9 @@
     "models/gemini-2.0-flash-live-001",
     "models/gemini-live-2.5-flash-preview"
   ];
+  const VALID_TASK_RECURRENCE = ["none", "daily", "weekdays", "weekly", "biweekly", "monthly", "yearly"];
+  const VALID_GOAL_STATUSES = ["active", "completed", "archived"];
+  const loadedWorkletContexts = new WeakSet();
 
   let socket = null;
   let setupTimeout = null;
@@ -62,23 +65,46 @@
   let openTabForMicBtn = null;
 
   // -------------------------------------------------------------------------
-  // Unified Storage Helpers (AuroraStorage -> chrome.storage.local -> localStorage)
+  // Unified Storage Helpers (AuroraStorage -> managed -> local -> localStorage)
   // -------------------------------------------------------------------------
   async function loadApiKey() {
     let key = "";
     try {
       if (window.AuroraStorage?.getApiKey) {
         key = await window.AuroraStorage.getApiKey();
-      } else if (typeof chrome !== "undefined" && chrome.storage?.local) {
-        const res = await chrome.storage.local.get(STORAGE_KEY_API_KEY);
-        key = res[STORAGE_KEY_API_KEY] || "";
       } else {
-        key = localStorage.getItem(STORAGE_KEY_API_KEY) || "";
+        if (typeof chrome !== "undefined" && chrome.storage?.managed) {
+          try {
+            const policy = await chrome.storage.managed.get(STORAGE_KEY_API_KEY);
+            const managedKey = policy?.[STORAGE_KEY_API_KEY];
+            if (typeof managedKey === "string" && managedKey.trim()) {
+              return managedKey.trim();
+            }
+          } catch (_) {}
+        }
+        if (typeof chrome !== "undefined" && chrome.storage?.local) {
+          const res = await chrome.storage.local.get(STORAGE_KEY_API_KEY);
+          key = res[STORAGE_KEY_API_KEY] || "";
+        } else {
+          key = localStorage.getItem(STORAGE_KEY_API_KEY) || "";
+        }
       }
     } catch (err) {
       console.warn("Aurora Live: Failed to load API key:", err);
     }
-    return key || "";
+    return typeof key === "string" ? key.trim() : "";
+  }
+
+  function normalizeModelResourceName(name) {
+    const raw = String(name || "").trim();
+    if (!raw) return "";
+    return raw.startsWith("models/") ? raw : `models/${raw}`;
+  }
+
+  function isRetiredLiveModel(modelName) {
+    const normalized = normalizeModelResourceName(modelName).toLowerCase();
+    if (!normalized) return false;
+    return RETIRED_LIVE_MODELS.some((retired) => normalized === retired.toLowerCase());
   }
 
   async function loadCachedLiveModel() {
@@ -94,7 +120,7 @@
       }
 
       // Automatically invalidate deprecated or retired preview models
-      if (cached && RETIRED_LIVE_MODELS.includes(cached)) {
+      if (cached && isRetiredLiveModel(cached)) {
         await saveCachedLiveModel("");
         return "";
       }
@@ -159,14 +185,14 @@
 
       // 1. Check for models explicitly advertising bidiGenerateContent in their methods
       const bidiModels = models.filter(
-        (m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("bidiGenerateContent")
+        (m) => Array.isArray(m.supportedGenerationMethods)
+          && m.supportedGenerationMethods.includes("bidiGenerateContent")
+          && !isRetiredLiveModel(m.name)
       );
 
       if (bidiModels.length > 0) {
         bidiModels.sort((a, b) => rankModel(a.name) - rankModel(b.name));
-        const chosen = bidiModels[0].name.startsWith("models/")
-          ? bidiModels[0].name
-          : `models/${bidiModels[0].name}`;
+        const chosen = normalizeModelResourceName(bidiModels[0].name);
         await saveCachedLiveModel(chosen);
         return chosen;
       }
@@ -174,15 +200,13 @@
       // 2. Check for live/audio model identifiers present in the catalog
       const liveNamed = models.filter((m) => {
         const n = String(m.name || "").toLowerCase();
-        return (n.includes("3.8-live") || n.includes("native-audio") || n.includes("live")) &&
-               !n.includes("2.0-flash-live-001") && !n.includes("live-2.5-flash-preview");
+        return (n.includes("3.8-live") || n.includes("native-audio") || n.includes("live"))
+          && !isRetiredLiveModel(m.name);
       });
 
       if (liveNamed.length > 0) {
         liveNamed.sort((a, b) => rankModel(a.name) - rankModel(b.name));
-        const chosen = liveNamed[0].name.startsWith("models/")
-          ? liveNamed[0].name
-          : `models/${liveNamed[0].name}`;
+        const chosen = normalizeModelResourceName(liveNamed[0].name);
         await saveCachedLiveModel(chosen);
         return chosen;
       }
@@ -580,14 +604,14 @@
     const store = window.indigoApp?.store;
     const profile = store?.personalityProfile;
     let systemPromptText =
-      "You are Aurora, an executive and mindful productivity companion. You provide full hands-free operational control of the user's tasks, atomic habits, daily routines, focus timer, and journal reflections. Speak concisely, supportively, and directly.";
+      "You are Aurora, an executive and mindful productivity companion. You provide full hands-free operational control of the user's tasks, goals, atomic habits, daily routines, focus timer, and journal reflections. Speak concisely, supportively, and directly.";
 
     if (profile && profile.archetype) {
       systemPromptText += ` The user's archetype is '${profile.archetype}'. Peak clarity window: '${profile.chronotypeLabel || profile.chronotype || "Morning"}'. Pacing: '${profile.pacingLabel || profile.pacing || "Sprints"}'. Coaching voice: '${profile.coachVoiceLabel || profile.coachVoice || "Stoic"}'. Match this coaching tone consistently.`;
     }
 
     systemPromptText +=
-      " Execute the tools immediately when asked to create, complete, update, or delete tasks, log habits, start or pause the focus timer, or log reflections. For task creation, confirm only after saving and share the first step and suggested subtasks returned by the tool. If analysis failed after saving, say it failed and that the user can ask to retry on the existing task. Never promise to finish it later. For other actions, briefly report the result.";
+      " Execute the tools immediately when asked to create, complete, update, or delete tasks, manage goals and milestones, log habits, start or pause the focus timer, or log reflections. For task creation, confirm only after saving and share the first step and suggested subtasks returned by the tool. If analysis failed after saving, say it failed and that the user can ask to retry on the existing task. Never promise to finish it later. For other actions, briefly report the result.";
 
     return {
       setup: {
@@ -622,11 +646,49 @@
                       description: "Action to execute"
                     },
                     title: { type: "STRING", description: "Title of the task or search query" },
-                    taskId: { type: "INTEGER", description: "Optional numeric task ID" },
+                    taskId: { type: "STRING", description: "Optional task ID (numeric or synced string ID)" },
                     priority: { type: "STRING", enum: ["Low", "Medium", "High"], description: "Priority level" },
                     category: { type: "STRING", description: "Optional user tag" },
+                    dueDate: { type: "STRING", description: "Optional due date in YYYY-MM-DD format" },
+                    isLater: { type: "BOOLEAN", description: "True to move task to Later backlog" },
+                    recurring: {
+                      type: "STRING",
+                      enum: ["none", "daily", "weekdays", "weekly", "biweekly", "monthly", "yearly"],
+                      description: "Recurrence cadence"
+                    },
+                    goalId: { type: "STRING", description: "Optional goal ID to link this task to" },
+                    goalTitle: { type: "STRING", description: "Optional goal title to link this task to" },
                     subtaskTitle: { type: "STRING", description: "Title of subtask to add" },
                     estimatedDuration: { type: "INTEGER", description: "Estimated duration in minutes" }
+                  },
+                  required: ["action"]
+                }
+              },
+              {
+                name: "manage_goal",
+                description: "Manage goals, milestones, and linked tasks: create, update, complete, delete, list, add_milestone, toggle_milestone, or link_task.",
+                parameters: {
+                  type: "OBJECT",
+                  properties: {
+                    action: {
+                      type: "STRING",
+                      enum: ["create", "update", "complete", "delete", "list", "add_milestone", "toggle_milestone", "link_task"],
+                      description: "Action to execute"
+                    },
+                    goalId: { type: "STRING", description: "Optional goal ID" },
+                    title: { type: "STRING", description: "Goal title or search query" },
+                    description: { type: "STRING", description: "Optional goal notes or why" },
+                    targetDate: { type: "STRING", description: "Optional target date in YYYY-MM-DD format" },
+                    category: { type: "STRING", description: "Optional goal category" },
+                    milestoneTitle: { type: "STRING", description: "Milestone title for add_milestone or toggle_milestone" },
+                    milestoneId: { type: "STRING", description: "Milestone ID for toggle_milestone" },
+                    taskId: { type: "STRING", description: "Task ID for link_task" },
+                    taskTitle: { type: "STRING", description: "Task title for link_task" },
+                    status: {
+                      type: "STRING",
+                      enum: ["active", "completed", "archived"],
+                      description: "Goal status"
+                    }
                   },
                   required: ["action"]
                 }
@@ -644,7 +706,9 @@
                     },
                     title: { type: "STRING", description: "Habit title or name to find" },
                     habitId: { type: "STRING", description: "Optional habit ID" },
-                    category: { type: "STRING", description: "Optional user tag" }
+                    category: { type: "STRING", description: "Optional user tag" },
+                    goalId: { type: "STRING", description: "Optional goal ID to link this habit to" },
+                    goalTitle: { type: "STRING", description: "Optional goal title to link this habit to" }
                   },
                   required: ["action"]
                 }
@@ -666,6 +730,7 @@
                       description: "Timer mode"
                     },
                     durationMinutes: { type: "INTEGER", description: "Optional duration in minutes" },
+                    taskId: { type: "STRING", description: "Optional task ID (numeric or synced string ID) to link this focus session to" },
                     taskTitle: { type: "STRING", description: "Optional task title to link this focus session to" }
                   },
                   required: ["action"]
@@ -806,6 +871,44 @@
     return tasks.find((t) => (t.title || "").toLowerCase().includes(q) || q.includes((t.title || "").toLowerCase())) || null;
   }
 
+  function isValidIsoDate(str) {
+    if (typeof str !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+    const [y, m, d] = str.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+  }
+
+  function findGoalByQuery(goals, query, id) {
+    if (!Array.isArray(goals)) return null;
+    if (id !== undefined && id !== null && id !== "") {
+      const idStr = String(id);
+      const match = goals.find((g) => String(g.id) === idStr || (g.syncId && String(g.syncId) === idStr));
+      if (match) return match;
+    }
+    if (!query || typeof query !== "string") return null;
+    const q = query.trim().toLowerCase();
+    if (!q) return null;
+    const exact = goals.find((g) => (g.title || "").toLowerCase() === q);
+    if (exact) return exact;
+    const starts = goals.find((g) => (g.title || "").toLowerCase().startsWith(q));
+    if (starts) return starts;
+    return goals.find((g) => (g.title || "").toLowerCase().includes(q) || q.includes((g.title || "").toLowerCase())) || null;
+  }
+
+  function findMilestoneByQuery(milestones, title, id) {
+    if (!Array.isArray(milestones)) return null;
+    if (id !== undefined && id !== null && id !== "") {
+      const match = milestones.find((m) => String(m.id) === String(id));
+      if (match) return match;
+    }
+    if (!title || typeof title !== "string") return null;
+    const q = title.trim().toLowerCase();
+    if (!q) return null;
+    const exact = milestones.find((m) => (m.title || "").toLowerCase() === q);
+    if (exact) return exact;
+    return milestones.find((m) => (m.title || "").toLowerCase().includes(q) || q.includes((m.title || "").toLowerCase())) || null;
+  }
+
   function findHabitByQuery(habits, query, id) {
     if (id) {
       const match = habits.find((h) => h.id === id);
@@ -847,9 +950,26 @@
           const title = typeof call.args?.title === "string" ? call.args.title.trim() : "";
           if (!title) throw new Error("Enter a task title.");
           const priority = call.args?.priority || "Medium";
-          const category = call.args?.category || "";
+          const category = typeof call.args?.category === "string" ? call.args.category.trim() : "";
           const estimatedDuration = parseInt(call.args?.estimatedDuration, 10) || 25;
-          const dueDate = call.args?.dueDate || getTodayDateString();
+          const isLater = Boolean(call.args?.isLater);
+          const rawDueDate = typeof call.args?.dueDate === "string" ? call.args.dueDate.trim() : "";
+          if (rawDueDate && !isValidIsoDate(rawDueDate)) {
+            throw new Error("Invalid dueDate format. Use YYYY-MM-DD.");
+          }
+          const dueDate = rawDueDate || (isLater ? "" : getTodayDateString());
+          const recurringRaw = typeof call.args?.recurring === "string" ? call.args.recurring.trim() : "none";
+          if (!VALID_TASK_RECURRENCE.includes(recurringRaw)) {
+            throw new Error("Invalid recurring cadence.");
+          }
+          let goalId = "";
+          if (call.args?.goalId || call.args?.goalTitle) {
+            const matchedGoal = findGoalByQuery(store.goals || [], call.args?.goalTitle, call.args?.goalId);
+            if (!matchedGoal) {
+              throw new Error(`Goal matching "${call.args?.goalTitle || call.args?.goalId}" was not found.`);
+            }
+            goalId = matchedGoal.id;
+          }
 
           const newTask = await store.addTask({
             title,
@@ -857,10 +977,14 @@
             category,
             estimatedDuration,
             dueDate,
+            isLater,
+            recurring: recurringRaw,
+            goalId,
             description: "Captured via Aurora Live Voice"
           });
           if (!newTask) throw new Error("Could not save the task.");
-          appendTranscript("system", `Created task: "${title}" (${priority} in ${category}).`);
+          const catSuffix = category ? ` in ${category}` : "";
+          appendTranscript("system", `Created task: "${title}" (${priority}${catSuffix}).`);
           if (socket === ws) announceAction("success", "Task added", title);
           result = { success: true, taskId: newTask.id, message: `Created task "${title}".` };
           try {
@@ -879,7 +1003,7 @@
         } else if (action === "complete") {
           const task = findTaskByQuery(tasks, call.args?.title, call.args?.taskId);
           if (task) {
-            const completed = task.completed ? task : store.toggleTaskComplete(task.id);
+            const completed = task.completed ? task : await store.toggleTaskComplete(task.id);
             if (!completed) throw new Error("Could not complete the task.");
             const state = completed.completed ? "completed" : "active";
             appendTranscript("system", `Marked "${task.title}" as ${state}.`);
@@ -891,7 +1015,8 @@
           const task = findTaskByQuery(tasks, call.args?.title, call.args?.taskId);
           if (task) {
             const deletedTitle = task.title;
-            store.deleteTask(task.id);
+            const deleted = await store.deleteTask(task.id);
+            if (!deleted) throw new Error("Could not delete the task.");
             appendTranscript("system", `Deleted task: "${deletedTitle}".`);
             result = { success: true, message: `Task "${deletedTitle}" deleted.` };
           } else {
@@ -902,19 +1027,57 @@
           if (task) {
             const updates = {};
             if (call.args?.priority) updates.priority = call.args.priority;
-            if (call.args?.category) updates.category = call.args.category;
-            if (call.args?.estimatedDuration) updates.estimatedDuration = parseInt(call.args.estimatedDuration, 10);
+            if (call.args?.category !== undefined) updates.category = String(call.args.category || "").trim();
+            if (call.args?.estimatedDuration !== undefined) {
+              const dur = parseInt(call.args.estimatedDuration, 10);
+              if (Number.isFinite(dur) && dur > 0) updates.estimatedDuration = dur;
+            }
+            if (call.args?.dueDate !== undefined) {
+              const rawDue = typeof call.args.dueDate === "string" ? call.args.dueDate.trim() : "";
+              if (rawDue && !isValidIsoDate(rawDue)) {
+                throw new Error("Invalid dueDate format. Use YYYY-MM-DD.");
+              }
+              updates.dueDate = rawDue;
+            }
+            if (typeof call.args?.isLater === "boolean") {
+              updates.isLater = call.args.isLater;
+              if (!call.args.isLater && !updates.dueDate && !task.dueDate) {
+                updates.dueDate = getTodayDateString();
+              }
+            }
+            if (call.args?.recurring !== undefined) {
+              const rec = String(call.args.recurring || "").trim();
+              if (!VALID_TASK_RECURRENCE.includes(rec)) {
+                throw new Error("Invalid recurring cadence.");
+              }
+              updates.recurring = rec;
+            }
+            if (call.args?.goalId !== undefined || call.args?.goalTitle !== undefined) {
+              if (call.args.goalId === "" && !call.args?.goalTitle) {
+                updates.goalId = "";
+              } else {
+                const matchedGoal = findGoalByQuery(store.goals || [], call.args?.goalTitle, call.args?.goalId);
+                if (!matchedGoal) {
+                  throw new Error(`Goal matching "${call.args?.goalTitle || call.args?.goalId}" was not found.`);
+                }
+                updates.goalId = matchedGoal.id;
+              }
+            }
+            if (Object.keys(updates).length === 0) {
+              throw new Error("No task fields provided to update.");
+            }
             if (!await store.saveTaskChanges(task.id, updates)) throw new Error("Could not save the task changes.");
             appendTranscript("system", `Updated task "${task.title}".`);
             result = { success: true, taskId: task.id, message: `Updated task "${task.title}".` };
           } else {
-            result = { success: false, error: `Task matching "${call.args?.title}" was not found.` };
+            result = { success: false, error: `Task matching "${call.args?.title || call.args?.taskId}" was not found.` };
           }
         } else if (action === "add_subtask") {
           const task = findTaskByQuery(tasks, call.args?.title, call.args?.taskId);
           const subtaskTitle = call.args?.subtaskTitle?.trim();
           if (task && subtaskTitle) {
-            store.addSubtask(task.id, subtaskTitle);
+            const subRes = await store.addSubtask(task.id, subtaskTitle);
+            if (subRes === false || subRes === null) throw new Error("Could not add the subtask.");
             appendTranscript("system", `Added subtask "${subtaskTitle}" to "${task.title}".`);
             result = { success: true, taskId: task.id, message: `Added subtask "${subtaskTitle}" to "${task.title}".` };
           } else {
@@ -930,9 +1093,165 @@
               title: t.title,
               priority: t.priority,
               category: t.category,
-              duration: t.estimatedDuration
+              duration: t.estimatedDuration,
+              dueDate: t.dueDate || "",
+              isLater: Boolean(t.isLater),
+              recurring: t.recurring || "none",
+              goalId: t.goalId || ""
             }))
           };
+        }
+      } else if (call.name === "manage_goal") {
+        const goalAction = call.args?.action || "list";
+        const goals = Array.isArray(store.goals) ? store.goals : [];
+
+        if (goalAction === "create") {
+          if (typeof store.addGoal !== "function") throw new Error("Goals are not available.");
+          const title = typeof call.args?.title === "string" ? call.args.title.trim() : "";
+          if (!title) throw new Error("Enter a goal title.");
+          const description = typeof call.args?.description === "string" ? call.args.description.trim() : "";
+          const category = typeof call.args?.category === "string" ? call.args.category.trim() : "";
+          const targetDate = typeof call.args?.targetDate === "string" ? call.args.targetDate.trim() : "";
+          if (targetDate && !isValidIsoDate(targetDate)) {
+            throw new Error("Invalid targetDate format. Use YYYY-MM-DD.");
+          }
+          const status = typeof call.args?.status === "string" && call.args.status ? call.args.status.trim() : "active";
+          if (!VALID_GOAL_STATUSES.includes(status)) {
+            throw new Error("Invalid goal status. Use active, completed, or archived.");
+          }
+          const created = await store.addGoal({ title, description, targetDate, category, status });
+          if (!created) throw new Error("Could not create the goal.");
+          appendTranscript("system", `Created goal: "${created.title}".`);
+          result = { success: true, goalId: created.id, message: `Created goal "${created.title}".` };
+        } else if (goalAction === "update") {
+          if (typeof store.updateGoal !== "function") throw new Error("Goals are not available.");
+          const goal = findGoalByQuery(goals, call.args?.title, call.args?.goalId);
+          if (!goal) {
+            result = { success: false, error: `Goal matching "${call.args?.title || call.args?.goalId}" was not found.` };
+          } else {
+            const updates = {};
+            if (call.args?.goalId && typeof call.args?.title === "string" && call.args.title.trim()) {
+              updates.title = call.args.title.trim();
+            }
+            if (call.args?.description !== undefined) updates.description = String(call.args.description || "").trim();
+            if (call.args?.category !== undefined) updates.category = String(call.args.category || "").trim();
+            if (call.args?.targetDate !== undefined) {
+              const td = typeof call.args.targetDate === "string" ? call.args.targetDate.trim() : "";
+              if (td && !isValidIsoDate(td)) throw new Error("Invalid targetDate format. Use YYYY-MM-DD.");
+              updates.targetDate = td;
+            }
+            if (call.args?.status !== undefined) {
+              const nextStatus = String(call.args.status || "").trim();
+              if (!VALID_GOAL_STATUSES.includes(nextStatus)) {
+                throw new Error("Invalid goal status. Use active, completed, or archived.");
+              }
+              updates.status = nextStatus;
+            }
+            if (Object.keys(updates).length === 0) throw new Error("No goal fields provided to update.");
+            const updated = await store.updateGoal(goal.id, updates);
+            if (!updated) throw new Error("Could not update the goal.");
+            appendTranscript("system", `Updated goal "${updated.title}".`);
+            result = { success: true, goalId: updated.id, message: `Updated goal "${updated.title}".` };
+          }
+        } else if (goalAction === "complete") {
+          const goal = findGoalByQuery(goals, call.args?.title, call.args?.goalId);
+          if (!goal) {
+            result = { success: false, error: `Goal matching "${call.args?.title || call.args?.goalId}" was not found.` };
+          } else {
+            const completedGoal = typeof store.toggleGoalStatus === "function"
+              ? await store.toggleGoalStatus(goal.id, "completed")
+              : (typeof store.updateGoal === "function"
+                ? await store.updateGoal(goal.id, { status: "completed", completedAt: new Date().toISOString() })
+                : null);
+            if (!completedGoal) throw new Error("Could not complete the goal.");
+            appendTranscript("system", `Completed goal: "${goal.title}".`);
+            result = { success: true, goalId: goal.id, status: "completed", message: `Goal "${goal.title}" marked completed.` };
+          }
+        } else if (goalAction === "delete") {
+          if (typeof store.deleteGoal !== "function") throw new Error("Goals are not available.");
+          const goal = findGoalByQuery(goals, call.args?.title, call.args?.goalId);
+          if (!goal) {
+            result = { success: false, error: `Goal matching "${call.args?.title || call.args?.goalId}" was not found.` };
+          } else {
+            const deletedTitle = goal.title;
+            const deleted = await store.deleteGoal(goal.id);
+            if (deleted === false || deleted === null) throw new Error("Could not delete the goal.");
+            appendTranscript("system", `Deleted goal: "${deletedTitle}".`);
+            result = { success: true, message: `Goal "${deletedTitle}" deleted.` };
+          }
+        } else if (goalAction === "list") {
+          const statusFilter = typeof call.args?.status === "string" ? call.args.status.trim() : "";
+          const filtered = statusFilter ? goals.filter((g) => g.status === statusFilter) : goals;
+          result = {
+            success: true,
+            totalGoals: goals.length,
+            goals: filtered.map((g) => {
+              const progress = typeof store.computeGoalProgress === "function" ? store.computeGoalProgress(g) : null;
+              return {
+                id: g.id,
+                title: g.title,
+                status: g.status || "active",
+                targetDate: g.targetDate || "",
+                category: g.category || "",
+                progressPercent: progress ? progress.percent : 0,
+                milestones: Array.isArray(g.milestones)
+                  ? g.milestones.filter((m) => !m.deletedAt).map((m) => ({
+                      id: m.id,
+                      title: m.title,
+                      completed: Boolean(m.completed)
+                    }))
+                  : []
+              };
+            })
+          };
+        } else if (goalAction === "add_milestone") {
+          if (typeof store.addGoalMilestone !== "function") throw new Error("Goal milestones are not available.");
+          const goal = findGoalByQuery(goals, call.args?.title, call.args?.goalId);
+          const milestoneTitle = typeof call.args?.milestoneTitle === "string" ? call.args.milestoneTitle.trim() : "";
+          if (!goal || !milestoneTitle) {
+            result = { success: false, error: "Goal not found or milestone title was missing." };
+          } else {
+            const added = await store.addGoalMilestone(goal.id, milestoneTitle, 1);
+            if (added === false || added === null) throw new Error("Could not add the milestone.");
+            appendTranscript("system", `Added milestone "${milestoneTitle}" to "${goal.title}".`);
+            result = { success: true, goalId: goal.id, message: `Added milestone "${milestoneTitle}" to "${goal.title}".` };
+          }
+        } else if (goalAction === "toggle_milestone") {
+          if (typeof store.toggleGoalMilestone !== "function") throw new Error("Goal milestones are not available.");
+          const goal = findGoalByQuery(goals, call.args?.title, call.args?.goalId);
+          if (!goal) {
+            result = { success: false, error: `Goal matching "${call.args?.title || call.args?.goalId}" was not found.` };
+          } else {
+            const ms = findMilestoneByQuery(
+              (goal.milestones || []).filter((m) => !m.deletedAt),
+              call.args?.milestoneTitle,
+              call.args?.milestoneId
+            );
+            if (!ms) {
+              result = { success: false, error: "Milestone was not found on that goal." };
+            } else {
+              const toggled = await store.toggleGoalMilestone(goal.id, ms.id);
+              if (toggled === false || toggled === null) throw new Error("Could not toggle the milestone.");
+              appendTranscript("system", `Updated milestone "${ms.title}" on "${goal.title}".`);
+              result = { success: true, goalId: goal.id, milestoneId: ms.id, message: `Updated milestone "${ms.title}".` };
+            }
+          }
+        } else if (goalAction === "link_task") {
+          const goal = findGoalByQuery(goals, call.args?.title, call.args?.goalId);
+          if (!goal) {
+            result = { success: false, error: `Goal matching "${call.args?.title || call.args?.goalId}" was not found.` };
+          } else {
+            const tasks = (store.tasks || []).filter((t) => t.id !== "general_focus");
+            const task = findTaskByQuery(tasks, call.args?.taskTitle, call.args?.taskId);
+            if (!task) {
+              result = { success: false, error: `Task matching "${call.args?.taskTitle || call.args?.taskId}" was not found.` };
+            } else {
+              const saved = await store.saveTaskChanges(task.id, { goalId: goal.id });
+              if (!saved) throw new Error("Could not link the task to the goal.");
+              appendTranscript("system", `Linked "${task.title}" to goal "${goal.title}".`);
+              result = { success: true, goalId: goal.id, taskId: task.id, message: `Linked "${task.title}" to "${goal.title}".` };
+            }
+          }
         }
       } else if (call.name === "manage_habit") {
         const action = call.args?.action || "list";
@@ -942,18 +1261,36 @@
         if (action === "create") {
           const title = (call.args?.title || "New Habit").trim();
           const category = call.args?.category?.trim() || "";
-          const habit = store.addHabit(title, category, "indigo");
+          let goalId = "";
+          if (call.args?.goalId || call.args?.goalTitle) {
+            const matchedGoal = findGoalByQuery(store.goals || [], call.args?.goalTitle, call.args?.goalId);
+            if (!matchedGoal) {
+              throw new Error(`Goal matching "${call.args?.goalTitle || call.args?.goalId}" was not found.`);
+            }
+            goalId = matchedGoal.id;
+          }
+          const habit = await store.addHabit(title, category, "indigo", goalId ? { goalId } : undefined);
           if (!habit) throw new Error("Could not create the habit.");
-          appendTranscript("system", `Created habit: "${title}" (${category}).`);
+          if (goalId && !habit.goalId && typeof store.updateHabit === "function") {
+            await store.updateHabit(habit.id, { title: habit.title, category: habit.category, color: habit.color, goalId });
+          }
+          const catSuffix = category ? ` (${category})` : "";
+          appendTranscript("system", `Created habit: "${title}"${catSuffix}.`);
           result = { success: true, habitId: habit?.id, message: `Created habit "${title}".` };
         } else if (action === "complete") {
           const habit = findHabitByQuery(habits, call.args?.title, call.args?.habitId);
           if (habit) {
-            if (!habit.history?.[today]) store.toggleHabitCompletion(habit.id, today);
-            const doneToday = Boolean(habit.history?.[today]);
-            const streak = habit.streak || 0;
-            appendTranscript("system", `Habit "${habit.title}" updated. Streak: ${streak}d.`);
-            result = { success: true, habitId: habit.id, doneToday, streak, message: `Habit "${habit.title}" logged. Streak: ${streak} days.` };
+            if (!habit.history?.[today]) {
+              const toggled = await store.toggleHabitCompletion(habit.id, today);
+              if (toggled === false || toggled === null) {
+                throw new Error("Could not log the habit completion.");
+              }
+            }
+            const latestHabit = store.habitMap?.get(String(habit.id)) || habit;
+            const doneToday = Boolean(latestHabit.history?.[today]);
+            const streak = latestHabit.streak || 0;
+            appendTranscript("system", `Habit "${latestHabit.title}" updated. Streak: ${streak}d.`);
+            result = { success: true, habitId: latestHabit.id, doneToday, streak, message: `Habit "${latestHabit.title}" logged. Streak: ${streak} days.` };
           } else {
             result = { success: false, error: `Could not find habit matching "${call.args?.title || call.args?.habitId}".` };
           }
@@ -961,7 +1298,8 @@
           const habit = findHabitByQuery(habits, call.args?.title, call.args?.habitId);
           if (habit) {
             const deletedTitle = habit.title;
-            store.deleteHabit(habit.id);
+            const deleted = await store.deleteHabit(habit.id);
+            if (deleted === false || deleted === null) throw new Error("Could not delete the habit.");
             appendTranscript("system", `Deleted habit: "${deletedTitle}".`);
             result = { success: true, message: `Habit "${deletedTitle}" deleted.` };
           } else {
@@ -974,6 +1312,7 @@
               id: h.id,
               title: h.title,
               category: h.category,
+              goalId: h.goalId || "",
               streak: h.streak || 0,
               maxStreak: h.maxStreak || 0,
               doneToday: Boolean(h.history?.[today])
@@ -986,8 +1325,8 @@
 
         if (action === "start") {
           let matchedTaskId = null;
-          if (call.args?.taskTitle) {
-            const task = findTaskByQuery(store.tasks || [], call.args.taskTitle);
+          if (call.args?.taskId || call.args?.taskTitle) {
+            const task = findTaskByQuery(store.tasks || [], call.args?.taskTitle, call.args?.taskId);
             if (task) matchedTaskId = task.id;
           }
 
@@ -1006,18 +1345,24 @@
           appendTranscript("system", "Focus timer started (" + started.type + ").");
           result = { success: true, isRunning: true, durationMinutes: minsLeft, mode: started.type, message: "Focus timer started." };
         } else if (action === "pause") {
-          store.pauseTimer();
+          const paused = await store.pauseTimer();
+          if (paused === false) throw new Error("Could not pause the focus timer.");
           appendTranscript("system", "Focus timer paused.");
           result = { success: true, isRunning: false, message: "Focus timer paused." };
         } else if (action === "reset") {
-          store.resetTimer();
+          const reset = await store.resetTimer();
+          if (reset === false) throw new Error("Could not reset the focus timer.");
           appendTranscript("system", "Focus timer reset.");
           result = { success: true, isRunning: false, message: "Focus timer reset." };
         } else if (action === "switch_mode") {
           const mode = call.args?.mode;
           if (["pomodoro", "shortBreak", "longBreak", "stopwatch"].includes(mode)) {
-            if (timer.isRunning) store.pauseTimer();
-            store.changeTimerType(mode);
+            if (timer.isRunning) {
+              const paused = await store.pauseTimer();
+              if (paused === false) throw new Error("Could not pause the active timer.");
+            }
+            const switched = await store.changeTimerType(mode);
+            if (switched === false) throw new Error("Could not switch timer mode.");
             appendTranscript("system", `Switched timer mode to ${mode}.`);
             result = { success: true, mode, message: `Timer switched to ${mode}.` };
           } else {
@@ -1032,6 +1377,7 @@
           ? store.completedCount
           : tasks.filter((t) => t.completed).length;
         const habits = store.habits || [];
+        const activeGoals = (store.goals || []).filter((g) => g.status === "active");
         const today = getTodayDateString();
         const todayJournal = store.journal?.[today] || null;
 
@@ -1051,6 +1397,17 @@
             activeTasksCount: uncompleted.length,
             completedTasksCount: completedCount,
             topPriorities: uncompleted.slice(0, 3).map((t) => t.title),
+            activeGoalsCount: activeGoals.length,
+            activeGoals: activeGoals.slice(0, 6).map((g) => {
+              const progress = typeof store.computeGoalProgress === "function" ? store.computeGoalProgress(g) : null;
+              return {
+                id: g.id,
+                title: g.title,
+                targetDate: g.targetDate || "",
+                progressPercent: progress ? progress.percent : 0,
+                milestonesCount: Array.isArray(g.milestones) ? g.milestones.filter((m) => !m.deletedAt).length : 0
+              };
+            }),
             habitsStreakSummary: habits.map((h) => ({
               title: h.title,
               streak: h.streak || 0,
@@ -1084,7 +1441,7 @@
           ? `${existing.eveningReflection.trim()}\n\n${addition}`
           : addition;
 
-        store.saveJournalEntry(today, {
+        const saved = await store.saveJournalEntry(today, {
           morningIntention: existing.morningIntention || "",
           morningMood,
           eveningReflection: mergedReflection,
@@ -1095,6 +1452,7 @@
           loggedVia: "Aurora Voice Companion",
           updatedAt: new Date().toISOString()
         });
+        if (!saved) throw new Error("Could not save today's journal reflection.");
         appendTranscript("system", "Saved reflection to today's Journal.");
         result = { success: true, date: today, message: "Reflection logged into today's journal." };
       }
@@ -1166,25 +1524,40 @@
     mediaStream = stream;
     audioInputSource = audioContext.createMediaStreamSource(stream);
 
-    const bufferSize = 4096;
-    const processor = audioContext.createScriptProcessor(bufferSize, 1, 1);
+    if (!audioContext.audioWorklet) {
+      throw new Error("AudioWorklet is not supported in this browser context.");
+    }
+    if (!loadedWorkletContexts.has(audioContext)) {
+      const workletUrl =
+        typeof chrome !== "undefined" && chrome.runtime?.getURL
+          ? chrome.runtime.getURL("pcm_worklet_processor.js")
+          : "pcm_worklet_processor.js";
+      await audioContext.audioWorklet.addModule(workletUrl);
+      loadedWorkletContexts.add(audioContext);
+    }
 
-    processor.onaudioprocess = (e) => {
+    if (socket !== ws || !audioContext || audioContext.state === "closed") {
+      return;
+    }
+
+    const workletNode = new AudioWorkletNode(audioContext, "aurora-pcm-processor", {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      channelCount: 1
+    });
+    const sampleRate = audioContext.sampleRate || 16000;
+
+    workletNode.port.onmessage = (event) => {
       if (!isSessionActive || socket !== ws || ws.readyState !== WebSocket.OPEN || ws.pendingToolCalls) return;
+      const pcmBuffer = event.data;
+      if (!(pcmBuffer instanceof ArrayBuffer) || pcmBuffer.byteLength === 0) return;
 
-      const inputData = e.inputBuffer.getChannelData(0);
-      const pcm16 = new Int16Array(inputData.length);
-      for (let i = 0; i < inputData.length; i++) {
-        const s = Math.max(-1, Math.min(1, inputData[i]));
-        pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-      }
-
-      const base64Chunk = bufferToBase64(pcm16.buffer);
-      socket.send(
+      const base64Chunk = bufferToBase64(pcmBuffer);
+      ws.send(
         JSON.stringify({
           realtimeInput: {
             audio: {
-              mimeType: "audio/pcm;rate=" + e.inputBuffer.sampleRate,
+              mimeType: "audio/pcm;rate=" + sampleRate,
               data: base64Chunk
             }
           }
@@ -1194,10 +1567,10 @@
 
     muteGainNode = audioContext.createGain();
     muteGainNode.gain.value = 0;
-    audioInputSource.connect(processor);
-    processor.connect(muteGainNode);
+    audioInputSource.connect(workletNode);
+    workletNode.connect(muteGainNode);
     muteGainNode.connect(audioContext.destination);
-    audioProcessorNode = processor;
+    audioProcessorNode = workletNode;
   }
 
   function bufferToBase64(buffer) {
@@ -1302,6 +1675,10 @@
 
     if (audioProcessorNode) {
       try {
+        if (audioProcessorNode.port) {
+          audioProcessorNode.port.onmessage = null;
+          audioProcessorNode.port.close?.();
+        }
         audioProcessorNode.onaudioprocess = null;
         audioProcessorNode.disconnect();
       } catch (_) {}

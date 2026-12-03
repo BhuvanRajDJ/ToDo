@@ -7,48 +7,135 @@
   <title>Welcome to Aurora Companion</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body class="welcome_page_body">
+<body class="welcome_page_body" data-style="atelier" data-phase="day" data-accent="aurora">
   <main class="welcome_container">
     <div class="welcome_card surface_card">
-      <div class="welcome_header">
+      <header class="welcome_header">
         <img src="icons/icon-48.png" alt="Aurora Companion Logo" class="welcome_logo" width="48" height="48">
         <h1>Welcome to Aurora Companion</h1>
-        <p class="welcome_subtitle">Local-first daily planner for capturing tasks, breaking them into steps, and keeping your focus plan intact.</p>
-      </div>
+        <p class="welcome_subtitle">Local-first daily planner for tasks, focus blocks, habits, and goals. Set up your preferences in four quick steps.</p>
+      </header>
 
-      <section class="pin_guide_section" aria-label="Daily Flow">
-        <h2>Your Daily Loop</h2>
+      <nav class="filter_pill_strip" id="welcome_stepper" aria-label="Onboarding steps">
+        <button type="button" class="filter_pill active" data-step-target="1" aria-current="step">1. Look &amp; Day</button>
+        <button type="button" class="filter_pill" data-step-target="2">2. Alerts &amp; Alarm</button>
+        <button type="button" class="filter_pill" data-step-target="3">3. Profile Sync</button>
+        <button type="button" class="filter_pill" data-step-target="4">4. Launch</button>
+      </nav>
+
+      <!-- Step 1: Appearance & Schedule -->
+      <section class="settings_group" id="welcome_step_1" data-step="1" aria-labelledby="welcome_step_1_title">
+        <h2 id="welcome_step_1_title">1. Appearance &amp; Schedule</h2>
+        <div class="setting_row">
+          <span class="setting_label">Theme</span>
+          <div class="theme_toggle_pills" id="welcome_theme_toggle" role="group" aria-label="Theme">
+            <button type="button" class="pill_btn" data-theme="system">System</button>
+            <button type="button" class="pill_btn" data-theme="light">Light</button>
+            <button type="button" class="pill_btn active" data-theme="dark">Dark</button>
+          </div>
+        </div>
+        <div class="setting_row">
+          <span class="setting_label">Accent</span>
+          <div class="accent_pills_grid" id="welcome_accent_toggle" role="group" aria-label="Accent color">
+            <button type="button" class="accent_pill active" data-accent="aurora" aria-label="Aurora Indigo" title="Aurora Indigo"></button>
+            <button type="button" class="accent_pill" data-accent="pine" aria-label="Pine Emerald" title="Pine Emerald"></button>
+            <button type="button" class="accent_pill" data-accent="terracotta" aria-label="Terracotta Rose" title="Terracotta Rose"></button>
+            <button type="button" class="accent_pill" data-accent="solar" aria-label="Solar Amber" title="Solar Amber"></button>
+          </div>
+        </div>
+        <div class="setting_row">
+          <label for="welcome_wake_time" class="setting_label">Wake-up Time</label>
+          <input type="time" id="welcome_wake_time" class="settings_dropdown" value="06:00">
+        </div>
+        <div class="setting_row">
+          <label for="welcome_sleep_time" class="setting_label">Sleep Time</label>
+          <input type="time" id="welcome_sleep_time" class="settings_dropdown" value="23:00">
+        </div>
+      </section>
+
+      <!-- Step 2: Alerts & Alarm -->
+      <section class="settings_group" id="welcome_step_2" data-step="2" aria-labelledby="welcome_step_2_title" hidden>
+        <h2 id="welcome_step_2_title">2. Alerts &amp; Alarm</h2>
+        <div class="setting_row">
+          <span class="setting_label">Browser Notifications</span>
+          <div class="theme_toggle_pills" id="welcome_notif_toggle" role="group" aria-label="Browser Notifications">
+            <button type="button" class="pill_btn active" data-notif="true">On</button>
+            <button type="button" class="pill_btn" data-notif="false">Off</button>
+          </div>
+        </div>
+        <p id="welcome_notif_status" class="field_hint" role="status">Focus completion and due-time reminders stay local to your browser.</p>
+        <div class="setting_row">
+          <span class="setting_label">Timer Alarm Sound</span>
+          <div class="theme_toggle_pills" id="welcome_alarm_sound_toggle" role="group" aria-label="Timer Alarm Sound">
+            <button type="button" class="pill_btn active" data-sound="default_beeps">Beeps</button>
+            <button type="button" class="pill_btn" data-sound="steady_ascent">Steady Ascent</button>
+          </div>
+        </div>
+        <div class="setting_row">
+          <span class="setting_label">Sound Preview</span>
+          <button type="button" id="welcome_alarm_preview_btn" class="btn btn_secondary">Play Preview</button>
+        </div>
+      </section>
+
+      <!-- Step 3: Chrome Profile Sync Opt-In -->
+      <section class="settings_group" id="welcome_step_3" data-step="3" aria-labelledby="welcome_step_3_title" hidden>
+        <h2 id="welcome_step_3_title">3. Chrome Profile Sync</h2>
+        <div class="setting_row">
+          <span class="setting_label">Sync Mode</span>
+          <div class="theme_toggle_pills" id="welcome_sync_toggle" role="group" aria-label="Chrome Profile Sync">
+            <button type="button" class="pill_btn active" data-sync-mode="off">Off (Local Only)</button>
+            <button type="button" class="pill_btn" data-sync-mode="chrome_sync">Chrome Sync</button>
+          </div>
+        </div>
+        <div class="sync_privacy_notice" role="note">
+          <strong>Privacy notice:</strong> Keep sensitive information out of synced tasks. Sync stays off by default for new profiles. When enabled, tasks, goals, habits, routines, recent journal entries, and preferences sync across Chrome profiles signed into the same Google account.
+        </div>
+        <p id="welcome_sync_status" class="field_hint" role="status">Local-only mode active. You can change this anytime in Settings.</p>
+      </section>
+
+      <!-- Step 4: Launch -->
+      <section class="settings_group" id="welcome_step_4" data-step="4" aria-labelledby="welcome_step_4_title" hidden>
+        <h2 id="welcome_step_4_title">4. Launch Aurora</h2>
         <ol class="pin_steps_list">
           <li class="pin_step_item">
             <div class="step_num">1</div>
             <div class="step_content">
-              <strong>Add Your First Task</strong>
-              <p>Capture what matters today in one line without setup or accounts.</p>
+              <strong>Appearance &amp; Circadian Schedule</strong>
+              <p id="welcome_summary_appearance">Theme, accent, and daily hours saved.</p>
             </div>
           </li>
           <li class="pin_step_item">
             <div class="step_num">2</div>
             <div class="step_content">
-              <strong>Break It into Steps &amp; Focus</strong>
-              <p>Add small manual steps and start a focus block directly from Today.</p>
+              <strong>Alerts &amp; Timer Alarm</strong>
+              <p id="welcome_summary_alerts">Notifications and alarm sound configured.</p>
             </div>
           </li>
           <li class="pin_step_item">
             <div class="step_num">3</div>
             <div class="step_content">
-              <strong>Return Tomorrow with Your Plan Intact</strong>
-              <p>Lock in tomorrow's priorities and download a backup anytime in Settings.</p>
+              <strong>Storage &amp; Sync</strong>
+              <p id="welcome_summary_sync">Local-only storage (Chrome Sync off).</p>
             </div>
           </li>
         </ol>
+        <div class="welcome_actions">
+          <button type="button" id="open_side_panel_btn" class="btn btn_primary btn_lg btn_block">Open Aurora Side Panel</button>
+          <p id="welcome_launch_status" class="field_hint" role="status" hidden></p>
+          <button type="button" id="open_full_tab_btn" class="btn btn_ghost btn_block">Open in Full Tab instead</button>
+          <p class="welcome_pin_tip">Tip: Click Chrome's puzzle icon and pin Aurora Companion to keep the side panel one click away.</p>
+        </div>
       </section>
 
-      <div class="welcome_actions">
-        <button type="button" id="open_side_panel_btn" class="btn btn_primary btn_lg btn_block">Add your first task</button>
-        <p class="welcome_pin_tip">Tip: Click Chrome's puzzle icon and pin Aurora Companion to keep the side panel one click away.</p>
+      <div class="setting_row" id="welcome_step_nav">
+        <button type="button" id="welcome_prev_btn" class="btn btn_secondary" hidden>Back</button>
+        <span id="welcome_step_counter" class="field_hint">Step 1 of 4</span>
+        <button type="button" id="welcome_next_btn" class="btn btn_primary">Next</button>
       </div>
     </div>
   </main>
+  <script src="sync_engine.js"></script>
+  <script src="storage.js"></script>
   <script src="welcome.js"></script>
 </body>
 </html>
