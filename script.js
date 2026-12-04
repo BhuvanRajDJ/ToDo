@@ -2688,37 +2688,40 @@ document.addEventListener("DOMContentLoaded", async function () {
       const oldestDate = sortedDates[sortedDates.length - 1];
       let graceApplied = false;
 
+      const tryConsumeGraceForDate = (missedDate) => {
+        const beforeMissed = getPreviousScheduledDate(habit, missedDate);
+        const canUseExistingBridge = bridgedSet.has(missedDate);
+        const sameWeekAsShield = !this.graceShieldWeek || getISOWeekKey(parseLocalDate(missedDate)) === this.graceShieldWeek;
+        const canConsumeNewShield = !this.graceShieldUsed && sameWeekAsShield && beforeMissed && history[beforeMissed] === true;
+        if (!canUseExistingBridge && !canConsumeNewShield) return null;
+        graceApplied = true;
+        if (!canUseExistingBridge) {
+          bridgedSet.add(missedDate);
+          habit.graceBridgedDates = Array.from(bridgedSet);
+          this.graceShieldUsed = true;
+          const weekKey = this.graceShieldWeek || getISOWeekKey();
+          this.graceShieldWeek = weekKey;
+          Storage.putBatch("preferences", [
+            { key: "grace_shield_week", value: weekKey },
+            { key: "grace_shield_used", value: true }
+          ])
+            .then(() => Storage.broadcastDataChanged("preferences"))
+            .catch(() => {});
+        }
+        return beforeMissed;
+      };
+
       // Determine starting date to walk backward from
       let checkDate = todayStr;
+      const lastExpected = getPreviousScheduledDate(habit, todayStr);
       if (history[todayStr] !== true) {
-        const lastExpected = isHabitScheduledOnDate(habit, todayStr)
-          ? getPreviousScheduledDate(habit, todayStr)
-          : getPreviousScheduledDate(habit, todayStr);
         if (history[lastExpected] === true) {
           checkDate = lastExpected;
         } else {
           // Missed `lastExpected` — check if Grace Shield bridges this single missed scheduled day
-          const beforeLastExpected = getPreviousScheduledDate(habit, lastExpected);
-          const canUseExistingBridge = bridgedSet.has(lastExpected);
-          const sameWeekAsShield = !this.graceShieldWeek || getISOWeekKey(parseLocalDate(lastExpected)) === this.graceShieldWeek;
-          const canConsumeNewShield = !this.graceShieldUsed && sameWeekAsShield && beforeLastExpected && history[beforeLastExpected] === true;
-
-          if (canUseExistingBridge || canConsumeNewShield) {
-            graceApplied = true;
-            if (!canUseExistingBridge) {
-              bridgedSet.add(lastExpected);
-              habit.graceBridgedDates = Array.from(bridgedSet);
-              this.graceShieldUsed = true;
-              const weekKey = this.graceShieldWeek || getISOWeekKey();
-              this.graceShieldWeek = weekKey;
-              Storage.putBatch("preferences", [
-                { key: "grace_shield_week", value: weekKey },
-                { key: "grace_shield_used", value: true }
-              ])
-                .then(() => Storage.broadcastDataChanged("preferences"))
-                .catch(() => {});
-            }
-            checkDate = beforeLastExpected;
+          const beforeMissed = tryConsumeGraceForDate(lastExpected);
+          if (beforeMissed) {
+            checkDate = beforeMissed;
           } else {
             habit.streak = 0;
             habit.graceProtected = false;
@@ -2728,6 +2731,9 @@ document.addEventListener("DOMContentLoaded", async function () {
             return prevStreak !== 0 || prevGrace !== false || habit.maxStreak !== prevMax;
           }
         }
+      } else if (lastExpected && history[lastExpected] !== true) {
+        // Today is checked, yesterday (`lastExpected`) missed: allow Grace Shield to bridge `lastExpected`
+        tryConsumeGraceForDate(lastExpected);
       }
 
       let currentStreak = 0;
@@ -6752,6 +6758,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       const keystone = document.getElementById("today_keystone_card");
       if (keystone) keystone.hidden = mode === "completed";
       const bannerContainer = document.getElementById("today_ai_banner_container");
+      const todayStr = getLocalDateString();
 
       const loadMore = document.getElementById("today_completed_load_more_btn");
       if (loadMore) loadMore.hidden = true;
@@ -6760,9 +6767,27 @@ document.addEventListener("DOMContentLoaded", async function () {
           bannerContainer.hidden = true;
           bannerContainer.innerHTML = "";
         }
-        const page = this.store.completedPageCache.loaded ? this.store.completedPageCache : await this.store.loadCompletedPage({ reset: true, limit: 50 });
+        const search = (this.store.filters.search || "").trim().toLowerCase();
+        const priority = this.store.filters.priority || "All";
+        const category = this.store.filters.category || "All";
+        const expectedKey = `${search}|${priority}|${category}|${todayStr}`;
+        let page = this.store.completedPageCache.loaded && this.store.completedPageCache.queryKey === expectedKey
+          ? this.store.completedPageCache
+          : null;
+        if (!page) {
+          try {
+            page = await this.store.loadCompletedPage({ reset: true, limit: 50, dateStr: todayStr });
+          } catch (_) {
+            this.showToast("Could not load completed tasks.", "error");
+            return;
+          }
+        }
         if (this.store.currentView !== "today" || this.store.todayFilter !== "completed") return;
-        if (loadMore) loadMore.hidden = !page.hasMore;
+        if (loadMore) {
+          loadMore.hidden = !page.hasMore;
+          loadMore.disabled = false;
+          loadMore.textContent = `Load older completed tasks (${page.items.length} of ${page.total})`;
+        }
         if (this.viewCount) this.viewCount.textContent = `(${page.total})`;
         this._mountVirtualListData(
           this.todayVirtualList,
@@ -6814,7 +6839,10 @@ document.addEventListener("DOMContentLoaded", async function () {
                   this.quickAddInput.focus();
                   this.quickAddInput.scrollIntoView({ block: "nearest" });
                 } else {
-                  this.openBottomSheet();
+                  const dateMode = this.store.currentView === "plan" && (this.store.planFilter === "tomorrow" || this.store.planFilter === "later")
+                    ? this.store.planFilter
+                    : "today";
+                  this.openBottomSheet(null, { dateMode });
                 }
               }
               else if (act === "goto-today") this.store.setView("today");
@@ -6842,12 +6870,51 @@ document.addEventListener("DOMContentLoaded", async function () {
           </div>
         `;
       }
-      if (mode === "completed") {
+      const emptyConfigs = {
+        completed: {
+          title: "No completed wins yet",
+          body: "Finish your first intention to start building your win log.",
+          action: "goto-today",
+          btnLabel: "Go to Today"
+        },
+        high: {
+          title: "No keystone priorities due today",
+          body: "Mark an important today task as Keystone to keep your focus sharp.",
+          action: "add-task",
+          btnLabel: "+ Add a keystone task"
+        },
+        tomorrow: {
+          title: "Nothing scheduled for tomorrow",
+          body: "Plan tomorrow's key steps so your morning starts with momentum.",
+          action: "add-task",
+          btnLabel: "+ Plan for tomorrow"
+        },
+        upcoming: {
+          title: "Clear 7-day horizon",
+          body: "Schedule upcoming commitments to stay ahead without crowding Today.",
+          action: "add-task",
+          btnLabel: "+ Add upcoming task"
+        },
+        overdue: {
+          title: "Zero overdue tasks",
+          body: "You are completely caught up on past deadlines.",
+          action: "goto-today",
+          btnLabel: "Back to Today"
+        },
+        later: {
+          title: "Backlog is empty",
+          body: "Park low-urgency ideas here whenever you want them out of sight.",
+          action: "add-task",
+          btnLabel: "+ Add to backlog"
+        }
+      };
+      const cfg = emptyConfigs[mode];
+      if (cfg) {
         return `
           <div class="empty_state">
-            <h3>No completed wins yet</h3>
-            <p>Finish your first intention to start building your win log.</p>
-            <button type="button" class="sheet_primary_commit" data-empty-action="goto-today">Go to Today</button>
+            <h3>${cfg.title}</h3>
+            <p>${cfg.body}</p>
+            <button type="button" class="sheet_primary_commit" data-empty-action="${cfg.action}">${cfg.btnLabel}</button>
           </div>
         `;
       }
@@ -6881,26 +6948,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       return this.createLeanTaskCardDOM(item, state.isExpanded);
     }
 
-    patchVirtualListRow(el, item, state) {
-      if (item.__type === "groupHeader") {
-        el.classList.toggle("collapsed", Boolean(item.collapsed));
-        el.setAttribute("aria-expanded", String(!item.collapsed));
-        const badge = el.querySelector(".count_badge");
-        if (badge) badge.textContent = `${item.count} ${item.unit || ""}`;
-        return true;
-      }
-      // Re-render card content cleanly on state/data change (single mounted slot only)
-      return false;
-    }
-
-    createLeanTaskCardDOM(task, isExpanded) {
+    _buildTaskMetaRowHTML(task) {
       const priority = (task.priority || "Medium").toLowerCase();
-      const card = document.createElement("article");
-      card.className = `task_card priority-${priority} ${task.completed ? "completed" : ""} ${isExpanded ? "expanded" : ""}`;
-      card.setAttribute("data-id", String(task.id));
-      card.setAttribute("tabindex", "0");
-
-      // Due status badge (pure local string comparison — zero per-card Date objects for common cases!)
       let statusBadge = "";
       if (!task.completed) {
         if (task.isLater) {
@@ -6908,7 +6957,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         } else {
           const todayStr = getLocalDateString();
           const tomorrowStr = getNDaysFromNow(1);
-          if (task.dueDate < todayStr) {
+          if (task.dueDate && task.dueDate < todayStr) {
             const diffDays = Math.max(1, Math.round((parseLocalDate(todayStr) - parseLocalDate(task.dueDate)) / 86400000));
             statusBadge = `<span class="badge overdue">Overdue ${diffDays}d</span>`;
           } else if (task.dueDate === todayStr) {
@@ -6933,6 +6982,227 @@ document.addEventListener("DOMContentLoaded", async function () {
         urlBadge = `<a class="meta_item url_badge" href="${escapeHTML(task.url)}" target="_blank" rel="noopener noreferrer" data-action="open-url">${escapeHTML(host)}</a>`;
       }
 
+      const goal = task.goalId ? this.store.getGoalById(task.goalId) : null;
+      const goalBadge = goal
+        ? `<button type="button" class="meta_item goal_badge" data-action="goto-goal" data-goal-id="${escapeHTML(String(goal.id))}" title="Open Goals">${escapeHTML(goal.title)}</button>`
+        : "";
+      const timeBadge = task.dueTime
+        ? `<span class="meta_item time_badge">${escapeHTML(task.dueTime)}</span>`
+        : "";
+
+      return `
+        <span class="meta_item priority_badge priority-${priority}">${priLabel}</span>
+        ${task.category ? `<span class="meta_item category_badge">${escapeHTML(task.category)}</span>` : ""}
+        ${goalBadge}
+        ${statusBadge}
+        ${timeBadge}
+        ${urlBadge}
+        <span class="meta_item duration_badge">${task.estimatedDuration || 25}m</span>
+        ${hasSub ? `<span class="meta_item subtask_ratio">${doneSub}/${subtasks.length}</span>` : ""}
+      `;
+    }
+
+    _buildSubtaskItemElement(sub) {
+      const row = document.createElement("div");
+      row.className = "subtask_item";
+      row.setAttribute("data-sub-id", String(sub.id));
+      row.innerHTML = `
+        <button type="button" class="sub_check_btn ${sub.completed ? "checked" : ""}" data-action="sub-toggle" data-sub-id="${escapeHTML(sub.id)}" aria-label="Toggle subtask">
+          ${sub.completed ? "✓" : ""}
+        </button>
+        <span class="subtask_title ${sub.completed ? "done" : ""}">${escapeHTML(sub.title)}</span>
+        <button type="button" class="sub_edit_btn" data-action="sub-edit" data-sub-id="${escapeHTML(sub.id)}" aria-label="Rename subtask" title="Rename step">✎</button>
+        <button type="button" class="sub_delete_btn" data-action="sub-delete" data-sub-id="${escapeHTML(sub.id)}" aria-label="Delete subtask">✕</button>
+      `;
+      return row;
+    }
+
+    patchVirtualListRow(el, item, state) {
+      if (item.__type === "groupHeader") {
+        el.classList.toggle("collapsed", Boolean(item.collapsed));
+        el.setAttribute("aria-expanded", String(!item.collapsed));
+        const titleEl = el.querySelector(".group_header_title");
+        if (titleEl) titleEl.textContent = item.title || "";
+        const badge = el.querySelector(".count_badge");
+        if (badge) badge.textContent = `${item.count} ${item.unit || ""}`;
+        return true;
+      }
+
+      if (!el || !el.classList || !el.classList.contains("task_card")) return false;
+      const wasExpanded = el.classList.contains("expanded");
+      const wantExpanded = Boolean(state.isExpanded);
+      if (wasExpanded !== wantExpanded) return false;
+
+      const isBulkSelected = this.bulkSelectionMode && this.selectedTaskIds.has(String(item.id));
+      const allowDrag = !item.completed && (this.store.taskSortMode || "manual") === "manual" &&
+        !(Array.isArray(this.todayAITaskOrder) && this.todayAITaskOrder.length > 0);
+      const priority = (item.priority || "Medium").toLowerCase();
+
+      el.className = `task_card priority-${priority} ${item.completed ? "completed" : ""} ${wantExpanded ? "expanded" : ""} ${isBulkSelected ? "bulk_selected" : ""}`;
+      el.setAttribute("data-id", String(item.id));
+
+      const mainRow = el.querySelector(".card_main_row");
+      if (!mainRow) return false;
+
+      // Sync bulk checkbox presence cleanly
+      let bulkChk = mainRow.querySelector(".bulk_select_chk");
+      if (this.bulkSelectionMode) {
+        if (!bulkChk) {
+          bulkChk = document.createElement("input");
+          bulkChk.type = "checkbox";
+          bulkChk.className = "bulk_select_chk";
+          bulkChk.setAttribute("data-action", "bulk-select");
+          mainRow.prepend(bulkChk);
+        }
+        bulkChk.checked = isBulkSelected;
+        bulkChk.setAttribute("aria-label", `Select ${item.title}`);
+      } else if (bulkChk) {
+        bulkChk.remove();
+      }
+
+      // Sync drag handle presence cleanly
+      let dragBtn = mainRow.querySelector(".drag_handle_btn");
+      if (allowDrag && !this.bulkSelectionMode) {
+        if (!dragBtn) {
+          dragBtn = document.createElement("button");
+          dragBtn.type = "button";
+          dragBtn.className = "drag_handle_btn";
+          dragBtn.setAttribute("data-action", "drag-handle");
+          dragBtn.setAttribute("title", "Drag to reorder");
+          dragBtn.setAttribute("aria-label", `Reorder ${item.title}`);
+          dragBtn.textContent = "⋮⋮";
+          const checkBtnRef = mainRow.querySelector(".checkbox_btn");
+          mainRow.insertBefore(dragBtn, checkBtnRef || mainRow.firstChild);
+        }
+      } else if (dragBtn) {
+        dragBtn.remove();
+      }
+
+      const checkBtn = mainRow.querySelector(".checkbox_btn");
+      if (checkBtn) {
+        checkBtn.setAttribute("aria-label", `${item.completed ? "Restore" : "Complete"} ${item.title}`);
+        checkBtn.setAttribute("aria-pressed", String(Boolean(item.completed)));
+      }
+
+      const titleEl = mainRow.querySelector(".card_title");
+      if (titleEl && titleEl.textContent !== item.title) {
+        titleEl.textContent = item.title;
+      }
+
+      const titleRow = mainRow.querySelector(".card_title_row");
+      if (titleRow) {
+        let recIcon = titleRow.querySelector(".recurring_icon");
+        if (item.recurring && item.recurring !== "none") {
+          if (!recIcon) {
+            recIcon = document.createElement("span");
+            recIcon.className = "recurring_icon";
+            recIcon.textContent = "↻";
+            titleRow.appendChild(recIcon);
+          }
+          recIcon.title = `Repeats ${item.recurring}`;
+        } else if (recIcon) {
+          recIcon.remove();
+        }
+      }
+
+      const metaRow = mainRow.querySelector(".card_meta_row");
+      if (metaRow) {
+        metaRow.innerHTML = this._buildTaskMetaRowHTML(item);
+      }
+
+      if (wantExpanded) {
+        const expandedBox = el.querySelector(".card_actions_expanded");
+        if (!expandedBox) return false;
+
+        let descEl = expandedBox.querySelector(".card_desc_full");
+        if (item.description) {
+          if (!descEl) {
+            descEl = document.createElement("p");
+            descEl.className = "card_desc_full";
+            expandedBox.prepend(descEl);
+          }
+          if (descEl.textContent !== item.description) descEl.textContent = item.description;
+        } else if (descEl) {
+          descEl.remove();
+        }
+
+        // Diff subtasks surgically so .subtask_input focus and .task_ai_drawer_slot remain untouched
+        const subList = expandedBox.querySelector(".subtask_list");
+        if (subList) {
+          const subtasks = Array.isArray(item.subtasks) ? item.subtasks : [];
+          const existingNodes = new Map();
+          Array.from(subList.children).forEach((child) => {
+            const sid = child.getAttribute("data-sub-id");
+            if (sid) existingNodes.set(sid, child);
+          });
+
+          const nextIds = new Set(subtasks.map((s) => String(s.id)));
+          existingNodes.forEach((node, sid) => {
+            if (!nextIds.has(sid)) node.remove();
+          });
+
+          subtasks.forEach((sub, idx) => {
+            const sid = String(sub.id);
+            let node = existingNodes.get(sid);
+            if (!node) {
+              node = this._buildSubtaskItemElement(sub);
+            } else {
+              const chk = node.querySelector(".sub_check_btn");
+              if (chk) {
+                chk.classList.toggle("checked", Boolean(sub.completed));
+                chk.textContent = sub.completed ? "✓" : "";
+              }
+              // Only update title text if not actively editing inline
+              if (!node.querySelector(".subtask_edit_input")) {
+                const tSpan = node.querySelector(".subtask_title");
+                if (tSpan) {
+                  tSpan.classList.toggle("done", Boolean(sub.completed));
+                  if (tSpan.textContent !== sub.title) tSpan.textContent = sub.title;
+                }
+              }
+            }
+            const currentAtIdx = subList.children[idx];
+            if (currentAtIdx !== node) {
+              subList.insertBefore(node, currentAtIdx || null);
+            }
+          });
+        }
+
+        const subInput = expandedBox.querySelector(".subtask_input");
+        if (subInput) {
+          subInput.setAttribute("data-task-id", String(item.id));
+        }
+
+        const ctrlBtns = expandedBox.querySelector(".card_control_buttons");
+        if (ctrlBtns) {
+          ctrlBtns.innerHTML = `
+            <button type="button" class="action_btn edit_btn" data-action="edit">Edit</button>
+            ${!item.completed ? `
+              <button type="button" class="action_btn ai_breakdown_btn" data-action="ai-breakdown">Breakdown</button>
+              <button type="button" class="action_btn play_btn" data-action="focus">Focus</button>
+              <button type="button" class="action_btn later_btn" data-action="toggle-later">${item.isLater ? "Move to Today" : "Backlog"}</button>
+            ` : ""}
+            <button type="button" class="action_btn delete_btn_manual" data-action="delete">Delete</button>
+          `;
+        }
+      }
+
+      return true;
+    }
+
+    createLeanTaskCardDOM(task, isExpanded) {
+      const priority = (task.priority || "Medium").toLowerCase();
+      const isBulkSelected = this.bulkSelectionMode && this.selectedTaskIds.has(String(task.id));
+      const allowDrag = !task.completed && (this.store.taskSortMode || "manual") === "manual" &&
+        !(Array.isArray(this.todayAITaskOrder) && this.todayAITaskOrder.length > 0);
+
+      const card = document.createElement("article");
+      card.className = `task_card priority-${priority} ${task.completed ? "completed" : ""} ${isExpanded ? "expanded" : ""} ${isBulkSelected ? "bulk_selected" : ""}`;
+      card.setAttribute("data-id", String(task.id));
+      card.setAttribute("tabindex", "0");
+
+      const subtasks = Array.isArray(task.subtasks) ? task.subtasks : [];
+
       const expandedHTML = isExpanded
         ? `
           <div class="card_actions_expanded">
@@ -6945,6 +7215,7 @@ document.addEventListener("DOMContentLoaded", async function () {
                       ${sub.completed ? "✓" : ""}
                     </button>
                     <span class="subtask_title ${sub.completed ? "done" : ""}">${escapeHTML(sub.title)}</span>
+                    <button type="button" class="sub_edit_btn" data-action="sub-edit" data-sub-id="${escapeHTML(sub.id)}" aria-label="Rename subtask" title="Rename step">✎</button>
                     <button type="button" class="sub_delete_btn" data-action="sub-delete" data-sub-id="${escapeHTML(sub.id)}" aria-label="Delete subtask">✕</button>
                   </div>
                 `).join("")}
@@ -6972,6 +7243,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         <div class="card_swipe_bg right_bg" aria-hidden="true"><span>Delete</span></div>
         <div class="card_content">
           <div class="card_main_row">
+            ${this.bulkSelectionMode ? `<input type="checkbox" class="bulk_select_chk" data-action="bulk-select" ${isBulkSelected ? "checked" : ""} aria-label="Select ${escapeHTML(task.title)}">` : ""}
+            ${allowDrag && !this.bulkSelectionMode ? `<button type="button" class="drag_handle_btn" data-action="drag-handle" title="Drag to reorder" aria-label="Reorder ${escapeHTML(task.title)}">⋮⋮</button>` : ""}
             <button type="button" class="checkbox_btn" data-action="toggle" aria-label="${task.completed ? "Restore" : "Complete"} ${escapeHTML(task.title)}" aria-pressed="${Boolean(task.completed)}">
               <svg class="check_icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
             </button>
@@ -6981,12 +7254,7 @@ document.addEventListener("DOMContentLoaded", async function () {
                 ${task.recurring && task.recurring !== "none" ? `<span class="recurring_icon" title="Repeats ${escapeHTML(task.recurring)}">↻</span>` : ""}
               </div>
               <div class="card_meta_row">
-                <span class="meta_item priority_badge priority-${priority}">${priLabel}</span>
-                ${task.category ? `<span class="meta_item category_badge">${escapeHTML(task.category)}</span>` : ""}
-                ${statusBadge}
-                ${urlBadge}
-                <span class="meta_item duration_badge">${task.estimatedDuration || 25}m</span>
-                ${hasSub ? `<span class="meta_item subtask_ratio">${doneSub}/${subtasks.length}</span>` : ""}
+                ${this._buildTaskMetaRowHTML(task)}
               </div>
             </div>
             <button type="button" class="quick_delete_task_btn" data-action="delete" title="Delete task" aria-label="Delete ${escapeHTML(task.title)}">✕</button>
@@ -7013,7 +7281,20 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (item.__type === "groupHeader") return;
       const task = this.store.getTaskById(item.id) || item;
 
-      if (action === "toggle") {
+      if (action === "bulk-select") {
+        e.stopPropagation();
+        const tid = String(task.id);
+        if (this.selectedTaskIds.has(tid)) this.selectedTaskIds.delete(tid);
+        else this.selectedTaskIds.add(tid);
+        const card = actionEl.closest(".task_card");
+        if (card) card.classList.toggle("bulk_selected", this.selectedTaskIds.has(tid));
+        this.updateBulkActionBarUI();
+      } else if (action === "drag-handle") {
+        e.stopPropagation();
+      } else if (action === "goto-goal") {
+        e.stopPropagation();
+        this.store.setView("goals");
+      } else if (action === "toggle") {
         e.stopPropagation();
         this.store.toggleTaskComplete(task.id);
       } else if (action === "delete") {
@@ -7025,7 +7306,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       } else if (action === "focus") {
         e.stopPropagation();
         this.store.setView("focus");
-        this.store.startTimer(task.id);
+        const dur = (task.estimatedDuration || this.store.getConfiguredMinutes("pomodoro")) * 60;
+        this.store.startTimer(task.id, { mode: "pomodoro", durationSec: dur });
       } else if (action === "toggle-later") {
         e.stopPropagation();
         if (task.isLater) {
@@ -7041,6 +7323,11 @@ document.addEventListener("DOMContentLoaded", async function () {
         e.stopPropagation();
         const subId = actionEl.getAttribute("data-sub-id");
         if (subId) this.store.toggleSubtask(task.id, subId);
+      } else if (action === "sub-edit") {
+        e.stopPropagation();
+        const subId = actionEl.getAttribute("data-sub-id");
+        const subRow = actionEl.closest(".subtask_item");
+        if (subId && subRow) this._beginInlineSubtaskRename(task.id, subId, subRow);
       } else if (action === "sub-delete") {
         e.stopPropagation();
         const subId = actionEl.getAttribute("data-sub-id");
@@ -7052,13 +7339,379 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (val) {
           this.store.addSubtask(task.id, val);
           actionEl.value = "";
+          if (document.activeElement !== actionEl && actionEl.isConnected) {
+            actionEl.focus();
+          }
         }
       } else if (action === "card-click") {
+        if (this.bulkSelectionMode) {
+          const tid = String(task.id);
+          if (this.selectedTaskIds.has(tid)) this.selectedTaskIds.delete(tid);
+          else this.selectedTaskIds.add(tid);
+          const card = actionEl.closest(".task_card");
+          if (card) {
+            card.classList.toggle("bulk_selected", this.selectedTaskIds.has(tid));
+            const chk = card.querySelector(".bulk_select_chk");
+            if (chk) chk.checked = this.selectedTaskIds.has(tid);
+          }
+          this.updateBulkActionBarUI();
+          return;
+        }
         const vlist = this.getActiveVirtualList();
         if (vlist) {
           vlist.setExpanded(key, !vlist.isExpanded(key));
         }
       }
+    }
+
+    _beginInlineSubtaskRename(taskId, subId, subRow) {
+      if (!subRow || subRow.querySelector(".subtask_edit_input")) return;
+      const titleEl = subRow.querySelector(".subtask_title");
+      if (!titleEl) return;
+      const prevTitle = titleEl.textContent || "";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "subtask_edit_input";
+      input.value = prevTitle;
+      input.setAttribute("aria-label", "Edit subtask title");
+      titleEl.replaceWith(input);
+      input.focus();
+      input.select();
+
+      let closed = false;
+      const finish = (commit) => {
+        if (closed) return;
+        closed = true;
+        const nextTitle = (input.value || "").trim();
+        const span = document.createElement("span");
+        span.className = titleEl.className;
+        span.textContent = commit && nextTitle ? nextTitle : prevTitle;
+        if (input.isConnected) input.replaceWith(span);
+        if (commit && nextTitle && nextTitle !== prevTitle) {
+          this.store.renameSubtask(taskId, subId, nextTitle);
+        }
+      };
+
+      input.addEventListener("keydown", (ev) => {
+        if (isIMEComposing(ev)) return;
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          finish(true);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          finish(false);
+        }
+      });
+      input.addEventListener("blur", () => finish(true));
+    }
+
+    _getActiveScopeFilterMode() {
+      if (this.store.currentView === "today") {
+        const mode = this.store.todayFilter;
+        return mode === "completed" ? null : (mode === "all" ? "today" : mode);
+      }
+      if (this.store.currentView === "plan" && this.store.planMode === "pipeline") {
+        const filter = this.store.planFilter || "all";
+        return filter === "completed" ? null : filter;
+      }
+      return null;
+    }
+
+    _computeReorderedUpdates(list, orderedIds) {
+      const orders = list.map((t, i) => {
+        const ord = this.store.getEffectiveSortOrder(t);
+        return Number.isFinite(ord) ? ord : (i + 1) * 100;
+      });
+      for (let i = 1; i < orders.length; i++) {
+        if (orders[i] <= orders[i - 1]) orders[i] = orders[i - 1] + 10;
+      }
+      return orderedIds.map((id, i) => ({
+        id,
+        sortOrder: orders[i] !== undefined ? orders[i] : (i + 1) * 100
+      }));
+    }
+
+    moveTaskByOffset(taskId, delta) {
+      if ((this.store.taskSortMode || "manual") !== "manual") return;
+      if (Array.isArray(this.todayAITaskOrder) && this.todayAITaskOrder.length > 0) return;
+      const scope = this._getActiveScopeFilterMode();
+      if (!scope) return;
+      const list = this.getFilteredActiveTasks(scope);
+      const idx = list.findIndex((t) => String(t.id) === String(taskId));
+      const targetIdx = idx + delta;
+      if (idx === -1 || targetIdx < 0 || targetIdx >= list.length) return;
+
+      const ids = list.map((t) => t.id);
+      const [moved] = ids.splice(idx, 1);
+      ids.splice(targetIdx, 0, moved);
+      this.store.reorderTasks(this._computeReorderedUpdates(list, ids));
+
+      requestAnimationFrame(() => {
+        const vlist = this.getActiveVirtualList();
+        if (vlist && typeof vlist.scrollToItem === "function") {
+          vlist.scrollToItem(`task_${taskId}`);
+        }
+        const host = this.store.currentView === "plan" ? this.planListContainer : this.todayListContainer;
+        const card = host ? host.querySelector(`.task_card[data-id="${CSS.escape(String(taskId))}"]`) : null;
+        if (card) card.focus({ preventScroll: true });
+      });
+    }
+
+    bindVirtualListEnhancements(container) {
+      if (!container || container.dataset.enhancementsBound) return;
+      container.dataset.enhancementsBound = "true";
+
+      container.addEventListener("dblclick", (e) => {
+        const titleEl = e.target.closest(".subtask_title");
+        if (!titleEl) return;
+        const subRow = titleEl.closest(".subtask_item");
+        const card = titleEl.closest(".task_card");
+        const subId = subRow?.getAttribute("data-sub-id");
+        const taskId = card?.getAttribute("data-id");
+        if (taskId && subId && subRow) {
+          e.stopPropagation();
+          this._beginInlineSubtaskRename(taskId, subId, subRow);
+        }
+      });
+
+      let drag = null;
+      const clearDragVisuals = () => {
+        container.querySelectorAll(".dragging, .drag_over_above, .drag_over_below").forEach((el) => {
+          el.classList.remove("dragging", "drag_over_above", "drag_over_below");
+        });
+        container.querySelectorAll(".is_dragging").forEach((el) => el.classList.remove("is_dragging"));
+      };
+
+      container.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const handle = e.target.closest(".drag_handle_btn");
+        if (!handle) return;
+        const card = handle.closest(".task_card");
+        const sourceId = card?.getAttribute("data-id");
+        if (!card || !sourceId) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof handle.setPointerCapture === "function") {
+          try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+        card.classList.add("dragging");
+        card.closest(".avl_item")?.classList.add("is_dragging");
+        drag = {
+          pointerId: e.pointerId,
+          sourceId: String(sourceId),
+          targetId: null,
+          placeAfter: false
+        };
+      });
+
+      const onMove = (e) => {
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        container.querySelectorAll(".drag_over_above, .drag_over_below").forEach((el) => {
+          el.classList.remove("drag_over_above", "drag_over_below");
+        });
+        const hit = document.elementFromPoint(e.clientX, e.clientY);
+        const targetCard = hit ? hit.closest(".task_card") : null;
+        if (!targetCard || !container.contains(targetCard)) {
+          drag.targetId = null;
+          return;
+        }
+        const targetId = String(targetCard.getAttribute("data-id") || "");
+        if (!targetId || targetId === drag.sourceId) {
+          drag.targetId = null;
+          return;
+        }
+        const rect = targetCard.getBoundingClientRect();
+        drag.targetId = targetId;
+        drag.placeAfter = e.clientY > rect.top + rect.height / 2;
+        targetCard.classList.add(drag.placeAfter ? "drag_over_below" : "drag_over_above");
+      };
+
+      const onUp = (e) => {
+        if (!drag || (e.pointerId !== undefined && e.pointerId !== drag.pointerId)) return;
+        const { sourceId, targetId, placeAfter } = drag;
+        drag = null;
+        clearDragVisuals();
+        if (!targetId || targetId === sourceId) return;
+
+        const scope = this._getActiveScopeFilterMode();
+        if (!scope) return;
+        const list = this.getFilteredActiveTasks(scope);
+        const ids = list.map((t) => String(t.id));
+        const srcIdx = ids.indexOf(sourceId);
+        if (srcIdx === -1) return;
+        ids.splice(srcIdx, 1);
+        let dstIdx = ids.indexOf(targetId);
+        if (dstIdx === -1) return;
+        if (placeAfter) dstIdx += 1;
+        ids.splice(dstIdx, 0, sourceId);
+
+        const resolvedIds = ids.map((id) => {
+          const found = list.find((t) => String(t.id) === id);
+          return found ? found.id : id;
+        });
+        this.store.reorderTasks(this._computeReorderedUpdates(list, resolvedIds));
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    }
+
+    toggleBulkSelectionMode() {
+      if (this.bulkSelectionMode) {
+        this.exitBulkSelectionMode(false);
+        return;
+      }
+      this.bulkSelectionMode = true;
+      this.selectedTaskIds.clear();
+      this.syncBulkButtonsUI();
+      this.updateBulkActionBarUI();
+      this._refreshActiveViewOnly();
+    }
+
+    exitBulkSelectionMode(skipRender = false) {
+      this.bulkSelectionMode = false;
+      this.selectedTaskIds.clear();
+      this.syncBulkButtonsUI();
+      this.updateBulkActionBarUI();
+      if (!skipRender) this._refreshActiveViewOnly();
+    }
+
+    syncBulkButtonsUI() {
+      [this.todayBulkSelectBtn, this.planBulkSelectBtn].forEach((btn) => {
+        if (!btn) return;
+        btn.classList.toggle("active", this.bulkSelectionMode);
+        btn.setAttribute("aria-pressed", String(this.bulkSelectionMode));
+        btn.textContent = this.bulkSelectionMode ? "Cancel" : "Select";
+      });
+    }
+
+    updateBulkActionBarUI() {
+      this.syncBulkButtonsUI();
+      if (!this.bulkActionBar) return;
+      const inTaskView = this.store.currentView === "today" || (this.store.currentView === "plan" && this.store.planMode === "pipeline");
+      this.bulkActionBar.hidden = !(this.bulkSelectionMode && inTaskView);
+      const count = this.selectedTaskIds.size;
+      if (this.bulkSelectedCount) {
+        this.bulkSelectedCount.textContent = `${count} selected`;
+      }
+      this.bulkActionBar.querySelectorAll("button[data-bulk-action]").forEach((btn) => {
+        const act = btn.getAttribute("data-bulk-action");
+        if (act !== "select-all" && act !== "cancel") {
+          btn.disabled = count === 0;
+        }
+      });
+    }
+
+    bindBulkActionBar() {
+      if (!this.bulkActionBar || this.bulkActionBar.dataset.bound) return;
+      this.bulkActionBar.dataset.bound = "true";
+      this.bulkActionBar.addEventListener("click", async (e) => {
+        const btn = e.target.closest("button[data-bulk-action]");
+        if (!btn) return;
+        const action = btn.getAttribute("data-bulk-action");
+        if (action === "cancel") {
+          this.exitBulkSelectionMode(false);
+          return;
+        }
+        if (action === "select-all") {
+          const scope = this._getActiveScopeFilterMode();
+          const list = scope ? this.getFilteredActiveTasks(scope) : [];
+          if (list.length > 0 && this.selectedTaskIds.size === list.length) {
+            this.selectedTaskIds.clear();
+          } else {
+            list.forEach((t) => this.selectedTaskIds.add(String(t.id)));
+          }
+          this.updateBulkActionBarUI();
+          this._refreshActiveViewOnly();
+          return;
+        }
+
+        const ids = Array.from(this.selectedTaskIds);
+        if (ids.length === 0) return;
+
+        if (action === "complete") {
+          const nonRecurring = [];
+          const recurring = [];
+          ids.forEach((id) => {
+            const t = this.store.getTaskById(id);
+            if (!t || t.completed) return;
+            if (t.recurring && t.recurring !== "none") recurring.push(t.id);
+            else nonRecurring.push(t.id);
+          });
+          if (nonRecurring.length > 0) {
+            const nowIso = new Date().toISOString();
+            this.store.updateTasksBatch(
+              nonRecurring.map((id) => ({ id, data: { completed: true, completedDate: nowIso } })),
+              `Completed ${nonRecurring.length} task${nonRecurring.length === 1 ? "" : "s"}`
+            );
+          }
+          for (const rid of recurring) {
+            this.store.toggleTaskComplete(rid);
+          }
+          this.exitBulkSelectionMode(false);
+        } else if (action === "today") {
+          const todayIso = getLocalDateString();
+          this.store.updateTasksBatch(
+            ids.map((id) => ({ id, data: { isLater: false, dueDate: todayIso } })),
+            `Moved ${ids.length} task${ids.length === 1 ? "" : "s"} to Today`
+          );
+          this.exitBulkSelectionMode(false);
+        } else if (action === "tomorrow") {
+          const tomIso = getNDaysFromNow(1);
+          this.store.updateTasksBatch(
+            ids.map((id) => ({ id, data: { isLater: false, dueDate: tomIso } })),
+            `Moved ${ids.length} task${ids.length === 1 ? "" : "s"} to Tomorrow`
+          );
+          this.exitBulkSelectionMode(false);
+        } else if (action === "later") {
+          this.store.updateTasksBatch(
+            ids.map((id) => ({ id, data: { isLater: true } })),
+            `Moved ${ids.length} task${ids.length === 1 ? "" : "s"} to Backlog`
+          );
+          this.exitBulkSelectionMode(false);
+        } else if (action === "set-goal") {
+          const goalTitles = (this.store.goals || []).filter((g) => g.status === "active").map((g) => g.title);
+          const hint = goalTitles.length ? `Active goals: ${goalTitles.slice(0, 4).join(", ")}.` : "Enter a tag name.";
+          const val = await this.showConfirmDialog({
+            title: "Set Goal or Tag",
+            message: `Assign ${ids.length} task${ids.length === 1 ? "" : "s"} to a Goal title or Tag. ${hint}`,
+            requireInput: true,
+            inputLabel: "Goal title or Tag",
+            inputPlaceholder: "Goal title or #tag",
+            okLabel: "Apply"
+          });
+          if (val === null) return;
+          const clean = String(val || "").trim().replace(/^#/, "");
+          const matchedGoal = clean
+            ? (this.store.goals || []).find((g) => String(g.title || "").trim().toLowerCase() === clean.toLowerCase())
+            : null;
+          if (matchedGoal) {
+            this.store.updateTasksBatch(
+              ids.map((id) => ({ id, data: { goalId: matchedGoal.id } })),
+              `Linked ${ids.length} task${ids.length === 1 ? "" : "s"} to "${matchedGoal.title}"`
+            );
+          } else {
+            this.store.updateTasksBatch(
+              ids.map((id) => ({ id, data: { category: clean } })),
+              clean ? `Tagged ${ids.length} task${ids.length === 1 ? "" : "s"} as "${clean}"` : `Cleared tag on ${ids.length} task${ids.length === 1 ? "" : "s"}`
+            );
+          }
+          this.exitBulkSelectionMode(false);
+        } else if (action === "delete") {
+          const ok = await this.showConfirmDialog({
+            title: "Delete Selected Tasks",
+            message: `Delete ${ids.length} selected task${ids.length === 1 ? "" : "s"}? You can undo with Ctrl+Z.`,
+            okLabel: `Delete ${ids.length}`,
+            danger: true
+          });
+          if (!ok) return;
+          this.store.deleteTasksBatch(ids);
+          this.exitBulkSelectionMode(false);
+        }
+      });
     }
 
     handleVirtualSwipe(key, direction, item) {
@@ -7117,9 +7770,25 @@ document.addEventListener("DOMContentLoaded", async function () {
       const filter = this.store.planFilter || "all";
 
       if (filter === "completed") {
-        const page = opts.skipCompletedFetch && this.store.completedPageCache.loaded
+        const search = (this.store.filters.search || "").trim().toLowerCase();
+        const priority = this.store.filters.priority || "All";
+        const category = this.store.filters.category || "All";
+        const expectedKey = `${search}|${priority}|${category}|`;
+        let page = opts.skipCompletedFetch && this.store.completedPageCache.loaded && this.store.completedPageCache.queryKey === expectedKey
           ? this.store.completedPageCache
-          : await this.store.loadCompletedPage({ reset: true, limit: 50 });
+          : null;
+        if (!page) {
+          try {
+            page = await this.store.loadCompletedPage({ reset: true, limit: 50 });
+          } catch (_) {
+            this.showToast("Could not load completed tasks.", "error");
+            return;
+          }
+        }
+
+        if (this.store.currentView !== "plan" || this.store.planMode !== "pipeline" || this.store.planFilter !== "completed") {
+          return;
+        }
 
         if (this.viewCount) this.viewCount.textContent = `(${page.total})`;
         if (this.planLoadMoreBtn) {
@@ -7246,7 +7915,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             JSON.stringify({ date, windows, schedule, tasks }) }] }],
           generationConfig: { responseMimeType: "application/json" }
         });
-        const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || "{}");
+        const parsed = extractGeminiJSON(data, "AI returned an unreadable plan. Try again.");
         const draft = this.validateRoutineDraft(parsed || {}, context);
         this.routinePlans.set(date, { ...draft, context, date, selected: new Set(draft.blocks.map((_, index) => "add" + index)), status: draft.blocks.length || draft.changes.length ? "Review the proposed changes." : "No schedule changes proposed." });
       } catch (error) {
@@ -7534,7 +8203,12 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       bindOnce("btn_habit_prev_week", () => { this.habitWeekOffset -= 1; this.renderConsistencyUI(); });
       bindOnce("btn_habit_this_week", () => { this.habitWeekOffset = 0; this.renderConsistencyUI(); });
-      bindOnce("btn_habit_next_week", () => { this.habitWeekOffset += 1; this.renderConsistencyUI(); });
+      bindOnce("btn_habit_next_week", () => {
+        if (this.habitWeekOffset < 0) {
+          this.habitWeekOffset += 1;
+          this.renderConsistencyUI();
+        }
+      });
       bindOnce("btn_consistency_add_habit", () => this.openHabitSheet());
       bindOnce("btn_ai_analyze_habits", () => this.analyzeHabitsWithAI());
 
@@ -7555,6 +8229,12 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       // Single delegated listener for BOTH #habit_matrix_tbody and #habit_cards_list
       const handleHabitContainerClick = async (e) => {
+        const goalBtn = e.target.closest("[data-action='goto-goal']");
+        if (goalBtn) {
+          e.stopPropagation();
+          this.store.setView("goals");
+          return;
+        }
         const toggleBtn = e.target.closest("[data-action='habit-toggle']");
         if (toggleBtn && !toggleBtn.disabled) {
           this.store.toggleHabitCompletion(toggleBtn.getAttribute("data-id"), toggleBtn.getAttribute("data-date"));
@@ -7597,6 +8277,15 @@ document.addEventListener("DOMContentLoaded", async function () {
       const cardsBox = document.getElementById("habit_cards_list");
       if (!matrixBox && !cardsBox) return;
 
+      if (this.habitWeekOffset > 0) this.habitWeekOffset = 0;
+
+      const prevBtn = document.getElementById("btn_habit_prev_week");
+      const thisWeekBtn = document.getElementById("btn_habit_this_week");
+      const nextBtn = document.getElementById("btn_habit_next_week");
+      if (prevBtn) prevBtn.disabled = false;
+      if (thisWeekBtn) thisWeekBtn.disabled = this.habitWeekOffset === 0;
+      if (nextBtn) nextBtn.disabled = this.habitWeekOffset >= 0;
+
       const today = new Date();
       const todayISO = getLocalDateString(today);
       const dow = today.getDay();
@@ -7630,8 +8319,8 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       const theadRow = document.getElementById("habit_matrix_thead_row");
       if (theadRow) {
-        theadRow.innerHTML = `<th>Habit</th>` + weekdays.map((w) => `
-          <th class="${w.isToday ? "active_today" : ""}">
+        theadRow.innerHTML = `<th scope="col">Habit</th>` + weekdays.map((w) => `
+          <th scope="col" class="${w.isToday ? "active_today" : ""}">
             <div class="matrix_th_content">
               <span class="matrix_th_day">${w.dayName}</span>
               <span class="matrix_th_date">${w.dateNum}</span>
@@ -7640,30 +8329,41 @@ document.addEventListener("DOMContentLoaded", async function () {
         `).join("");
       }
 
-      // Motivation metrics (single pass)
+      // Schedule-aware motivation metrics
       const habits = this.store.habits;
       const past7 = [];
       for (let j = 0; j < 7; j++) past7.push(getNDaysFromNow(-j));
 
       let completedToday = 0;
+      let scheduledTodayCount = 0;
+      let scheduledTodayDone = 0;
       let weeklyCompletions = 0;
+      let weeklyScheduledDenom = 0;
       let maxStreak = 0;
 
       for (let i = 0; i < habits.length; i++) {
         const h = habits[i];
         const hist = h.history || {};
-        if (hist[todayISO] === true) completedToday += 1;
+        const doneToday = hist[todayISO] === true;
+        if (doneToday) completedToday += 1;
+        if (isHabitScheduledOnDate(h, todayISO)) {
+          scheduledTodayCount += 1;
+          if (doneToday) scheduledTodayDone += 1;
+        }
         if ((h.streak || 0) > maxStreak) maxStreak = h.streak || 0;
+        weeklyScheduledDenom += countScheduledHabitDaysInWindow(h, past7);
         for (let j = 0; j < 7; j++) {
           if (hist[past7[j]] === true) weeklyCompletions += 1;
         }
       }
 
-      const todayPct = habits.length > 0 ? Math.round((completedToday / habits.length) * 100) : 0;
-      const weeklyPct = habits.length > 0 ? Math.round((weeklyCompletions / (habits.length * 7)) * 100) : 0;
+      const todayDenom = scheduledTodayCount > 0 ? scheduledTodayCount : habits.length;
+      const todayNum = scheduledTodayCount > 0 ? scheduledTodayDone : completedToday;
+      const todayPct = todayDenom > 0 ? Math.min(100, Math.round((todayNum / todayDenom) * 100)) : 0;
+      const weeklyPct = weeklyScheduledDenom > 0 ? Math.min(100, Math.round((weeklyCompletions / weeklyScheduledDenom) * 100)) : 0;
 
       const setTxt = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
-      setTxt("habit_today_score", `${completedToday} / ${habits.length}`);
+      setTxt("habit_today_score", `${todayNum} / ${todayDenom}`);
       setTxt("habit_today_pct", `${todayPct}%`);
       setTxt("habit_weekly_rate", `${weeklyPct}%`);
       setTxt("habit_top_streak", `${maxStreak}d`);
@@ -7672,8 +8372,18 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       const quoteEl = document.getElementById("habit_motivation_quote");
       if (quoteEl) {
-        quoteEl.textContent = habits.length ? `${completedToday} checked, ${habits.length - completedToday} left today.` : "";
+        quoteEl.textContent = habits.length
+          ? `${todayNum} checked, ${Math.max(0, todayDenom - todayNum)} left today.`
+          : "";
       }
+
+      const scheduleLabel = (h) => {
+        const st = h.scheduleType || "daily";
+        if (st === "weekdays") return "Weekdays";
+        if (st === "custom_days" && Array.isArray(h.scheduleDays) && h.scheduleDays.length) return h.scheduleDays.join("/");
+        if (st === "weekly_target") return `${h.weeklyTarget || 3}x/wk`;
+        return "";
+      };
 
       if (habits.length === 0) {
         if (matrixBox) matrixBox.innerHTML = `<tr><td colspan="8" class="empty_table_cell">No habits tracked yet.</td></tr>`;
@@ -7683,19 +8393,24 @@ document.addEventListener("DOMContentLoaded", async function () {
           matrixBox.innerHTML = habits.map((habit) => {
             const cells = weekdays.map((w) => {
               const done = Boolean(habit.history && habit.history[w.iso] === true);
+              const scheduled = isHabitScheduledOnDate(habit, w.iso);
               return `
                 <td class="${w.isToday ? "active_today" : ""}">
                   <button type="button"
-                    class="habit_matrix_check_pill bg-${escapeHTML(habit.color || "indigo")} ${done ? "completed" : ""} ${w.isFuture ? "future_pill" : ""}"
-                    id="habit_checkbox_${escapeHTML(habit.id)}_${w.iso}"
+                    class="habit_matrix_check_pill bg-${escapeHTML(habit.color || "indigo")} ${done ? "completed" : ""} ${w.isFuture ? "future_pill" : ""} ${!scheduled ? "unscheduled_pill" : ""}"
+                    id="matrix_habit_checkbox_${escapeHTML(habit.id)}_${w.iso}"
                     data-action="habit-toggle" data-id="${escapeHTML(habit.id)}" data-date="${w.iso}"
                     ${w.isFuture ? "disabled" : ""}
-                    aria-label="Toggle ${escapeHTML(habit.title)} on ${w.dayName} ${w.dateNum}">
-                    ${done ? "✓" : (w.isFuture ? "–" : "•")}
+                    aria-label="Toggle ${escapeHTML(habit.title)} on ${w.dayName} ${w.dateNum}${scheduled ? "" : " (unscheduled)"}">
+                    ${done ? "✓" : (w.isFuture ? "–" : (scheduled ? "•" : "·"))}
                   </button>
                 </td>
               `;
             }).join("");
+
+            const goal = habit.goalId ? this.store.getGoalById(habit.goalId) : null;
+            const schedText = scheduleLabel(habit);
+            const shieldNote = habit.graceProtected ? "Grace active" : "";
 
             return `
               <tr>
@@ -7710,7 +8425,15 @@ document.addEventListener("DOMContentLoaded", async function () {
                           <button type="button" class="habit_delete_btn" data-action="habit-delete" data-id="${escapeHTML(habit.id)}" aria-label="Delete habit">✕</button>
                         </div>
                       </div>
-                      <p>${[ `${habit.streak || 0}d streak (best ${habit.maxStreak || 0}d)`, habit.category ? escapeHTML(habit.category) : "" ].filter(Boolean).join(" · ")}</p>
+                      <p>
+                        ${[
+                          `${habit.streak || 0}d streak (best ${habit.maxStreak || 0}d)`,
+                          schedText ? escapeHTML(schedText) : "",
+                          habit.category ? escapeHTML(habit.category) : "",
+                          shieldNote
+                        ].filter(Boolean).join(" · ")}
+                        ${goal ? ` <button type="button" class="meta_item goal_badge" data-action="goto-goal" data-goal-id="${escapeHTML(String(goal.id))}">${escapeHTML(goal.title)}</button>` : ""}
+                      </p>
                     </div>
                   </div>
                 </td>
@@ -7725,12 +8448,14 @@ document.addEventListener("DOMContentLoaded", async function () {
             const color = escapeHTML(habit.color || "indigo");
             const dayPills = weekdays.map((w) => {
               const done = Boolean(habit.history && habit.history[w.iso] === true);
+              const scheduled = isHabitScheduledOnDate(habit, w.iso);
               return `
                 <button type="button"
-                  class="habit_dot_btn ${done ? "completed" : ""} ${w.isToday ? "is_today" : ""} ${w.isFuture ? "future_pill" : ""}"
+                  id="card_habit_checkbox_${escapeHTML(habit.id)}_${w.iso}"
+                  class="habit_dot_btn ${done ? "completed" : ""} ${w.isToday ? "is_today" : ""} ${w.isFuture ? "future_pill" : ""} ${!scheduled ? "unscheduled_pill" : ""}"
                   data-action="habit-toggle" data-id="${escapeHTML(habit.id)}" data-date="${w.iso}"
                   ${w.isFuture ? "disabled" : ""}
-                  aria-label="${escapeHTML(habit.title)} ${w.dayName} ${w.dateNum}"
+                  aria-label="${escapeHTML(habit.title)} ${w.dayName} ${w.dateNum}${scheduled ? "" : " (unscheduled)"}"
                   aria-pressed="${done}">
                   <span class="habit_dot_day">${w.dayName[0]}</span>
                   <span class="habit_dot_state">${done ? "✓" : (w.isFuture ? "–" : w.dateNum)}</span>
@@ -7738,13 +8463,26 @@ document.addEventListener("DOMContentLoaded", async function () {
               `;
             }).join("");
 
+            const goal = habit.goalId ? this.store.getGoalById(habit.goalId) : null;
+            const schedText = scheduleLabel(habit);
+            const shieldNote = habit.graceProtected ? "Grace active" : "";
+
             return `
               <div class="habit_compact_card border-${color}">
                 <div class="habit_compact_head">
                   <div class="habit_compact_title">
                     <div class="habit_compact_info">
                       <h4>${escapeHTML(habit.title)}</h4>
-                      <span class="habit_compact_meta">${[ `${habit.streak || 0}d streak`, `Best ${habit.maxStreak || 0}d`, habit.category ? escapeHTML(habit.category) : "" ].filter(Boolean).join(" · ")}</span>
+                      <span class="habit_compact_meta">
+                        ${[
+                          `${habit.streak || 0}d streak`,
+                          `Best ${habit.maxStreak || 0}d`,
+                          schedText ? escapeHTML(schedText) : "",
+                          habit.category ? escapeHTML(habit.category) : "",
+                          shieldNote
+                        ].filter(Boolean).join(" · ")}
+                        ${goal ? ` <button type="button" class="meta_item goal_badge" data-action="goto-goal" data-goal-id="${escapeHTML(String(goal.id))}">${escapeHTML(goal.title)}</button>` : ""}
+                      </span>
                     </div>
                   </div>
                   <div class="habit_row_actions">
@@ -7768,6 +8506,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       let totalStreak = 0;
       let totalCompletions = 0;
       let actual30 = 0;
+      let scheduled30Total = 0;
       const perHabit30 = new Map();
 
       for (let i = 0; i < habits.length; i++) {
@@ -7782,12 +8521,14 @@ document.addEventListener("DOMContentLoaded", async function () {
         for (let j = 0; j < 30; j++) {
           if (hist[past30[j]] === true) c30 += 1;
         }
-        perHabit30.set(h.id, c30);
+        const denom30 = Math.max(1, countScheduledHabitDaysInWindow(h, past30));
+        perHabit30.set(h.id, { count: c30, denom: denom30 });
         actual30 += c30;
+        scheduled30Total += denom30;
       }
 
       const avgStreak = habits.length > 0 ? Math.round(totalStreak / habits.length) : 0;
-      const overallRate = habits.length > 0 ? Math.round((actual30 / (habits.length * 30)) * 100) : 0;
+      const overallRate = scheduled30Total > 0 ? Math.min(100, Math.round((actual30 / scheduled30Total) * 100)) : 0;
 
       const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
       setTxt("history_active_habits_count", String(habits.length));
@@ -7801,7 +8542,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           streaksBox.innerHTML = `<div class="empty_state_text">No habits tracked yet.</div>`;
         } else {
           streaksBox.innerHTML = habits.map((h) => {
-            const pct = Math.round(((perHabit30.get(h.id) || 0) / 30) * 100);
+            const stat = perHabit30.get(h.id) || { count: 0, denom: 30 };
+            const pct = Math.min(100, Math.round((stat.count / Math.max(1, stat.denom)) * 100));
             return `
               <div class="history_streak_item">
                 <div class="habit_info_row">
@@ -7944,7 +8686,9 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.miniTimerTaskTitle.textContent = linked ? linked.title : (t.activeTaskTitle || (t.type === "pomodoro" ? "Deep Focus" : "Break"));
       }
       if (this.miniTimerToggleBtn) {
-        this.miniTimerToggleBtn.textContent = t.isRunning ? "Pause" : "Resume";
+        this.miniTimerToggleBtn.innerHTML = t.isRunning
+          ? `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`
+          : `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
         this.miniTimerToggleBtn.setAttribute("aria-label", t.isRunning ? "Pause focus timer" : "Resume focus timer");
       }
       if (this.miniTimerDot) {
@@ -7959,9 +8703,13 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (task) {
           detailsBox.hidden = false;
           detailsBox.style.display = "block";
+          const blockLabel = t.isMicroStart ? "2m Micro-Start" : `${task.estimatedDuration || this.store.getConfiguredMinutes("pomodoro")}m target`;
           detailsBox.innerHTML = `
             <div class="active_focus_task">
-              ${task.category ? `<span class="focus_tag">${escapeHTML(task.category)}</span>` : ""}
+              <div class="focus_task_badges">
+                ${task.category ? `<span class="focus_tag">${escapeHTML(task.category)}</span>` : ""}
+                <span class="focus_tag">${escapeHTML(blockLabel)}</span>
+              </div>
               <h3>${escapeHTML(task.title)}</h3>
               <p>${task.description ? escapeHTML(task.description) : "Focused session in progress"}</p>
             </div>
@@ -7976,7 +8724,12 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       const subMsg = document.getElementById("timer_sub_msg");
       if (subMsg) {
-        const labels = { pomodoro: "Deep Flow", shortBreak: "Short Break", longBreak: "Long Renewal", stopwatch: "Open Flow" };
+        const labels = {
+          pomodoro: t.isMicroStart ? "2m Micro-Start" : "Deep Flow",
+          shortBreak: "Short Break",
+          longBreak: "Long Renewal",
+          stopwatch: "Open Flow"
+        };
         subMsg.textContent = labels[t.type] || "Ready";
       }
 
@@ -7984,14 +8737,23 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (focusPanel) focusPanel.classList.toggle("ticking", Boolean(t.isRunning));
 
       const map = {
-        timer_pomo_btn: "pomodoro",
-        timer_short_btn: "shortBreak",
-        timer_long_btn: "longBreak",
-        timer_stopwatch_btn: "stopwatch"
+        timer_pomo_btn: { mode: "pomodoro", mins: `${this.store.getConfiguredMinutes("pomodoro")}m` },
+        timer_short_btn: { mode: "shortBreak", mins: `${this.store.getConfiguredMinutes("shortBreak")}m` },
+        timer_long_btn: { mode: "longBreak", mins: `${this.store.getConfiguredMinutes("longBreak")}m` },
+        timer_stopwatch_btn: { mode: "stopwatch", mins: "∞" }
       };
       Object.keys(map).forEach((id) => {
         const btn = document.getElementById(id);
-        if (btn) btn.classList.toggle("active", t.type === map[id]);
+        if (!btn) return;
+        btn.classList.toggle("active", t.type === map[id].mode);
+        const small = btn.querySelector("small");
+        if (small) small.textContent = map[id].mins;
+      });
+
+      const isStopwatch = t.type === "stopwatch";
+      ["btn_timer_dec", "btn_timer_inc", "timer_custom_duration_btn", "timer_skip_btn"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = isStopwatch;
       });
 
       this.updateSessionCycle(t);
@@ -7999,7 +8761,9 @@ document.addEventListener("DOMContentLoaded", async function () {
       const playBtn = document.getElementById("timer_play_btn");
       const pauseBtn = document.getElementById("timer_pause_btn");
       if (playBtn && pauseBtn) {
+        playBtn.hidden = Boolean(t.isRunning);
         playBtn.style.display = t.isRunning ? "none" : "flex";
+        pauseBtn.hidden = !t.isRunning;
         pauseBtn.style.display = t.isRunning ? "flex" : "none";
       }
 
@@ -8056,7 +8820,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         const desc = document.getElementById("alarm_dismiss_desc");
         const nextBtn = document.getElementById("timer_start_next_btn");
         const nextType = this.store.timer.type;
-        if (desc) desc.textContent = nextType === "pomodoro" ? "Ready for the next focus block?" : "Great focus! Time for a break.";
+        const coachVoice = this.store.personalityProfile?.coachVoice || "stoic";
+        if (desc) desc.textContent = formatCoachCopy(coachVoice, "alarmBanner", { nextType });
         if (nextBtn) {
           nextBtn.hidden = false;
           nextBtn.style.display = "inline-flex";
@@ -8144,6 +8909,275 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.renderCategoryDonutChart(completed, pending);
       this.renderFocusTimeBarChart(dailyFocusMap);
       this.renderFocusSessionsTable(todayTaskFocus);
+      this.renderInsightsGoalsSummary();
+    }
+
+    // -----------------------------------------------------------------------
+    // 5B. GOALS PANEL & ROLLUP SUMMARIES
+    // -----------------------------------------------------------------------
+    bindGoalsInteractions() {
+      const filterPills = document.getElementById("goals_filter_pills");
+      if (filterPills && !filterPills.dataset.bound) {
+        filterPills.dataset.bound = "true";
+        filterPills.addEventListener("click", (e) => {
+          const btn = e.target.closest("button[data-goals-filter]");
+          if (!btn) return;
+          this.goalsFilter = btn.getAttribute("data-goals-filter") || "active";
+          this.renderGoalsUI();
+        });
+      }
+
+      const searchInput = document.getElementById("goals_search_input");
+      if (searchInput && !searchInput.dataset.bound) {
+        searchInput.dataset.bound = "true";
+        searchInput.addEventListener("input", () => {
+          this.goalsSearch = (searchInput.value || "").trim().toLowerCase();
+          this.renderGoalsUI();
+        });
+      }
+
+      const addBtn = document.getElementById("goals_add_btn");
+      if (addBtn && !addBtn.dataset.bound) {
+        addBtn.dataset.bound = "true";
+        addBtn.addEventListener("click", () => this.openGoalSheet());
+      }
+
+      const listEl = document.getElementById("goals_list_container");
+      if (listEl && !listEl.dataset.bound) {
+        listEl.dataset.bound = "true";
+        listEl.addEventListener("click", async (e) => {
+          const btn = e.target.closest("[data-action]");
+          if (!btn) return;
+          const action = btn.getAttribute("data-action");
+          const goalId = btn.getAttribute("data-goal-id");
+          const goal = goalId ? this.store.getGoalById(goalId) : null;
+
+          if (action === "goal-toggle-status" && goal) {
+            this.store.toggleGoalStatus(goal.id);
+          } else if (action === "goal-edit" && goal) {
+            this.openGoalSheet(goal);
+          } else if (action === "goal-delete" && goal) {
+            const ok = await this.showConfirmDialog({
+              title: "Delete Goal",
+              message: `Delete "${goal.title}"? Linked tasks and habits will be kept without a goal.`,
+              okLabel: "Delete Goal",
+              danger: true
+            });
+            if (ok) this.store.deleteGoal(goal.id);
+          } else if (action === "goal-ms-toggle" && goal) {
+            const msId = btn.getAttribute("data-ms-id");
+            if (msId) this.store.toggleGoalMilestone(goal.id, msId);
+          } else if (action === "goal-ms-delete" && goal) {
+            const msId = btn.getAttribute("data-ms-id");
+            if (msId) this.store.deleteGoalMilestone(goal.id, msId);
+          } else if (action === "goal-ms-add" && goal) {
+            const row = btn.closest(".goal_ms_add_row");
+            const input = row ? row.querySelector("input") : null;
+            const title = input ? input.value.trim() : "";
+            if (title) {
+              this.store.addGoalMilestone(goal.id, title);
+              if (input) input.value = "";
+            }
+          } else if (action === "goal-add-task" && goal) {
+            this.openBottomSheet(null, { goalId: goal.id });
+          }
+        });
+
+        listEl.addEventListener("keydown", (e) => {
+          if (isIMEComposing(e) || e.key !== "Enter") return;
+          const input = e.target.closest(".goal_inline_ms_input");
+          if (!input) return;
+          e.preventDefault();
+          const goalId = input.getAttribute("data-goal-id");
+          const title = input.value.trim();
+          if (goalId && title) {
+            this.store.addGoalMilestone(goalId, title);
+            input.value = "";
+          }
+        });
+      }
+    }
+
+    renderGoalsUI() {
+      const filterPills = document.getElementById("goals_filter_pills");
+      if (filterPills) {
+        filterPills.querySelectorAll("button[data-goals-filter]").forEach((btn) => {
+          const active = btn.getAttribute("data-goals-filter") === this.goalsFilter;
+          btn.classList.toggle("active", active);
+          btn.setAttribute("aria-pressed", String(active));
+        });
+      }
+
+      const listEl = document.getElementById("goals_list_container");
+      const emptyEl = document.getElementById("goals_empty_state");
+      if (!listEl) return;
+
+      const q = (this.goalsSearch || "").trim().toLowerCase();
+      const filtered = this.store.goals.filter((g) => {
+        if (this.goalsFilter !== "all" && g.status !== this.goalsFilter) return false;
+        if (q) {
+          const hay = `${g.title} ${g.description} ${g.category}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = "";
+        if (emptyEl) {
+          emptyEl.hidden = false;
+          emptyEl.innerHTML = `
+            <div class="empty_state">
+              <h3>${q ? "No matching goals" : `No ${this.goalsFilter === "all" ? "" : this.goalsFilter + " "}goals yet`}</h3>
+              <p>Connect milestones, tasks, and habits toward outcomes that matter.</p>
+              <button type="button" class="sheet_primary_commit" id="goals_empty_create_btn">+ New Goal</button>
+            </div>
+          `;
+          document.getElementById("goals_empty_create_btn")?.addEventListener("click", () => this.openGoalSheet());
+        }
+        return;
+      }
+
+      if (emptyEl) {
+        emptyEl.hidden = true;
+        emptyEl.innerHTML = "";
+      }
+
+      listEl.innerHTML = filtered.map((goal) => {
+        const stats = this.store.computeGoalProgress(goal);
+        const tasksTotal = stats.tasksDone + stats.tasksPending;
+        const milestones = (Array.isArray(goal.milestones) ? goal.milestones : []).filter((m) => !m.deletedAt);
+        const isCompleted = goal.status === "completed";
+
+        return `
+          <article class="goal_card border-${escapeHTML(goal.color || "indigo")} ${isCompleted ? "is-completed" : ""}" data-goal-id="${escapeHTML(String(goal.id))}">
+            <div class="goal_card_head">
+              <div class="goal_card_title_group">
+                <h3 class="goal_card_title">${escapeHTML(goal.title)}</h3>
+                <div class="goal_card_badges">
+                  ${goal.category ? `<span class="meta_item category_badge">${escapeHTML(goal.category)}</span>` : ""}
+                  ${goal.targetDate ? `<span class="badge ${goal.targetDate < getLocalDateString() && !isCompleted ? "overdue" : "upcoming"}">Target ${escapeHTML(goal.targetDate)}</span>` : ""}
+                  <span class="meta_item">${escapeHTML(goal.status)}</span>
+                </div>
+              </div>
+              <div class="goal_card_actions">
+                <button type="button" class="btn btn_xs ${isCompleted ? "btn_secondary" : "btn_primary"}" data-action="goal-toggle-status" data-goal-id="${escapeHTML(String(goal.id))}">
+                  ${isCompleted ? "Reopen" : "Complete"}
+                </button>
+                <button type="button" class="btn btn_xs btn_ghost" data-action="goal-edit" data-goal-id="${escapeHTML(String(goal.id))}">Edit</button>
+                <button type="button" class="icon_btn icon_btn_xs danger_ghost" data-action="goal-delete" data-goal-id="${escapeHTML(String(goal.id))}" aria-label="Delete ${escapeHTML(goal.title)}">✕</button>
+              </div>
+            </div>
+
+            ${goal.description ? `<p class="goal_card_desc">${escapeHTML(goal.description)}</p>` : ""}
+
+            <div class="goal_progress_row">
+              <div class="goal_progress_track" role="progressbar" aria-valuenow="${stats.percent}" aria-valuemin="0" aria-valuemax="100">
+                <div class="goal_progress_fill" style="width:${stats.percent}%"></div>
+              </div>
+              <span class="goal_progress_pct tabular_num">${stats.percent}%</span>
+            </div>
+
+            <div class="goal_milestones_list">
+              ${milestones.map((m) => `
+                <div class="goal_milestone_item">
+                  <button type="button" class="sub_check_btn ${m.completed ? "checked" : ""}" data-action="goal-ms-toggle" data-goal-id="${escapeHTML(String(goal.id))}" data-ms-id="${escapeHTML(m.id)}" aria-label="Toggle milestone">
+                    ${m.completed ? "✓" : ""}
+                  </button>
+                  <span class="subtask_title ${m.completed ? "done" : ""}">${escapeHTML(m.title)}</span>
+                  <button type="button" class="sub_delete_btn" data-action="goal-ms-delete" data-goal-id="${escapeHTML(String(goal.id))}" data-ms-id="${escapeHTML(m.id)}" aria-label="Delete milestone">✕</button>
+                </div>
+              `).join("")}
+            </div>
+
+            <div class="goal_ms_add_row">
+              <input type="text" class="field_input goal_inline_ms_input" data-goal-id="${escapeHTML(String(goal.id))}" placeholder="+ Add milestone..." aria-label="Add milestone to ${escapeHTML(goal.title)}">
+              <button type="button" class="btn btn_xs btn_secondary" data-action="goal-ms-add" data-goal-id="${escapeHTML(String(goal.id))}">Add</button>
+            </div>
+
+            <div class="goal_linked_summary">
+              <span>${stats.tasksDone}/${tasksTotal} tasks · ${stats.milestonesDone}/${stats.milestonesTotal} milestones · ${stats.habitsCount} habit${stats.habitsCount === 1 ? "" : "s"}</span>
+              <button type="button" class="btn btn_xs btn_ghost" data-action="goal-add-task" data-goal-id="${escapeHTML(String(goal.id))}">+ Link Task</button>
+            </div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    renderTodayGoalsStrip() {
+      const section = document.getElementById("today_goals_strip_section");
+      const countEl = document.getElementById("today_goals_strip_count");
+      const listEl = document.getElementById("today_goals_strip_list");
+      if (!section || !listEl) return;
+
+      const activeGoals = this.store.goals.filter((g) => g.status === "active");
+      if (countEl) countEl.textContent = String(activeGoals.length);
+
+      if (activeGoals.length === 0) {
+        section.hidden = true;
+        listEl.innerHTML = "";
+        return;
+      }
+
+      section.hidden = false;
+      listEl.innerHTML = activeGoals.slice(0, 4).map((g) => {
+        const stats = this.store.computeGoalProgress(g);
+        return `
+          <div class="goal_strip_row border-${escapeHTML(g.color || "indigo")}">
+            <div class="goal_strip_head">
+              <span class="goal_strip_title">${escapeHTML(g.title)}</span>
+              <span class="goal_strip_meta tabular_num">${stats.percent}%</span>
+            </div>
+            <div class="goal_progress_track">
+              <div class="goal_progress_fill" style="width:${stats.percent}%"></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    renderInsightsGoalsSummary() {
+      const container = document.getElementById("insights_goals_summary");
+      if (!container) return;
+      const activeGoals = this.store.goals.filter((g) => g.status === "active");
+      const completedGoals = this.store.goals.filter((g) => g.status === "completed");
+
+      if (this.store.goals.length === 0) {
+        container.innerHTML = `<div class="empty_state_text">No goals created yet.</div>`;
+        return;
+      }
+
+      const avgPct = activeGoals.length > 0
+        ? Math.round(activeGoals.reduce((sum, g) => sum + this.store.computeGoalProgress(g).percent, 0) / activeGoals.length)
+        : 100;
+
+      container.innerHTML = `
+        <div class="insights_goals_overview">
+          <div class="insights_goals_kpis">
+            <span><strong>${activeGoals.length}</strong> active</span>
+            <span><strong>${completedGoals.length}</strong> completed</span>
+            <span><strong>${avgPct}%</strong> avg progress</span>
+          </div>
+          <div class="goal_strip_list">
+            ${activeGoals.slice(0, 4).map((g) => {
+              const stats = this.store.computeGoalProgress(g);
+              const doneItems = stats.milestonesDone + stats.tasksDone;
+              const totalItems = stats.milestonesTotal + stats.tasksDone + stats.tasksPending;
+              return `
+                <div class="goal_strip_row border-${escapeHTML(g.color || "indigo")}">
+                  <div class="goal_strip_head">
+                    <span class="goal_strip_title">${escapeHTML(g.title)}</span>
+                    <span class="goal_strip_meta tabular_num">${stats.percent}% · ${doneItems}/${totalItems}</span>
+                  </div>
+                  <div class="goal_progress_track">
+                    <div class="goal_progress_fill" style="width:${stats.percent}%"></div>
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
     }
 
     renderCompletionLineChart(completed) {
@@ -8612,7 +9646,40 @@ document.addEventListener("DOMContentLoaded", async function () {
         </div>
 
         <div class="settings_group">
-          <h2>Alerts & Storage</h2>
+          <h2>Focus Timer &amp; Sound</h2>
+          <div class="settings_timer_grid">
+            <label class="settings_timer_field">
+              <span>Focus (min)</span>
+              <input type="number" id="set_timer_pomo" class="settings_number_input" min="1" max="120" value="${Number(this.store.timerPrefs?.pomodoroMin) || 25}">
+            </label>
+            <label class="settings_timer_field">
+              <span>Short Break (min)</span>
+              <input type="number" id="set_timer_short" class="settings_number_input" min="1" max="60" value="${Number(this.store.timerPrefs?.shortBreakMin) || 5}">
+            </label>
+            <label class="settings_timer_field">
+              <span>Long Break (min)</span>
+              <input type="number" id="set_timer_long" class="settings_number_input" min="1" max="90" value="${Number(this.store.timerPrefs?.longBreakMin) || 15}">
+            </label>
+          </div>
+          <label class="setting_row">
+            <span class="setting_label">Auto-start breaks</span>
+            <input type="checkbox" id="set_autostart_breaks" ${this.store.timerPrefs?.autoStartBreaks ? "checked" : ""}>
+          </label>
+          <label class="setting_row">
+            <span class="setting_label">Auto-start focus after break</span>
+            <input type="checkbox" id="set_autostart_focus" ${this.store.timerPrefs?.autoStartFocus ? "checked" : ""}>
+          </label>
+          <div class="setting_row">
+            <span class="setting_label">Completion Chimes</span>
+            <div class="theme_toggle_pills" id="settings_chimes_toggle">
+              <button type="button" class="pill_btn ${this.store.soundChimesEnabled !== false ? "active" : ""}" data-chimes="true">On</button>
+              <button type="button" class="pill_btn ${this.store.soundChimesEnabled === false ? "active" : ""}" data-chimes="false">Off</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings_group">
+          <h2>Alerts &amp; Storage</h2>
           <div class="setting_row">
             <span class="setting_label">Browser Notifications</span>
             <div class="theme_toggle_pills" id="settings_notif_toggle">
@@ -8631,7 +9698,16 @@ document.addEventListener("DOMContentLoaded", async function () {
             <label class="setting_label" for="settings_chrome_task_sync">Sync recent tasks with Chrome</label>
             <input type="checkbox" id="settings_chrome_task_sync" aria-describedby="chrome_task_sync_hint chrome_task_sync_status" disabled>
           </div>
-          <p class="field_hint" id="chrome_task_sync_hint">Sync runs when tasks change and daily at 2:00 a.m. on each device. Use the same Chrome account with Chrome Sync enabled. Chrome can store tasks created in the last 7 days, including their notes, links, and subtasks. Keep sensitive information out of synced tasks.</p>
+          <div class="setting_row" id="settings_sync_window_row">
+            <label class="setting_label" for="settings_sync_completed_window">Completed history window</label>
+            <select id="settings_sync_completed_window" class="settings_dropdown">
+              <option value="0" ${Number(this.store.syncCompletedWindowDays) === 0 ? "selected" : ""}>Active tasks only (0 days)</option>
+              <option value="7" ${Number(this.store.syncCompletedWindowDays) === 7 ? "selected" : ""}>Last 7 days</option>
+              <option value="30" ${Number(this.store.syncCompletedWindowDays) === 30 ? "selected" : ""}>Last 30 days</option>
+              <option value="90" ${Number(this.store.syncCompletedWindowDays) === 90 ? "selected" : ""}>Last 90 days</option>
+            </select>
+          </div>
+          <p class="sync_privacy_notice" id="chrome_task_sync_hint">Sync runs automatically when changes occur while Chrome Sync is enabled. Chrome limits sync storage to ~100 KB, prioritizing active tasks and completed tasks within your selected window. Keep sensitive information out of synced tasks.</p>
           <p class="field_hint" id="chrome_task_sync_status" role="status"></p>
           <button type="button" class="setting_secondary_btn" id="btn_chrome_task_sync_now" hidden>Sync now</button>
           <div class="setting_row">
@@ -8642,7 +9718,7 @@ document.addEventListener("DOMContentLoaded", async function () {
               <input type="file" id="restore_backup_file_input" accept=".json,application/json" hidden>
             </div>
           </div>
-          <p class="field_hint">Backups include tasks, subtasks, routines, habits, journal entries, saved plans, focus history, XP, and preferences. Your Gemini API key and active timer state are excluded.</p>
+          <p class="field_hint">Backups include tasks, goals, subtasks, routines, habits, journal entries, saved plans, focus history, XP, and preferences. Your Gemini API key and active timer state are excluded.</p>
           <div class="setting_row">
             <span class="setting_label">Local Database</span>
             <button type="button" class="setting_secondary_btn danger" id="btn_clear_data">Wipe All Local Data</button>
@@ -8691,11 +9767,46 @@ document.addEventListener("DOMContentLoaded", async function () {
       wakeInput?.addEventListener("change", saveRoutineTimes);
       sleepInput?.addEventListener("change", saveRoutineTimes);
 
+      const pomoIn = document.getElementById("set_timer_pomo");
+      const shortIn = document.getElementById("set_timer_short");
+      const longIn = document.getElementById("set_timer_long");
+      const autoBreaksIn = document.getElementById("set_autostart_breaks");
+      const autoFocusIn = document.getElementById("set_autostart_focus");
+      const saveTimerSettings = () => {
+        this.store.setTimerPrefs({
+          pomodoroMin: parseInt(pomoIn?.value, 10) || 25,
+          shortBreakMin: parseInt(shortIn?.value, 10) || 5,
+          longBreakMin: parseInt(longIn?.value, 10) || 15,
+          autoStartBreaks: Boolean(autoBreaksIn?.checked),
+          autoStartFocus: Boolean(autoFocusIn?.checked)
+        });
+      };
+      [pomoIn, shortIn, longIn, autoBreaksIn, autoFocusIn].forEach((el) => {
+        el?.addEventListener("change", saveTimerSettings);
+      });
+
+      panel.querySelector("#settings_chimes_toggle")?.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-chimes]");
+        if (!btn) return;
+        const enabled = btn.getAttribute("data-chimes") === "true";
+        this.store.setSoundChimesEnabled(enabled);
+        if (enabled) SoundEffects.playCompletionChime();
+        this.renderSettingsUI();
+      });
+
       panel.querySelector("#settings_notif_toggle")?.addEventListener("click", async (e) => {
         const btn = e.target.closest("button[data-notif]");
         if (!btn) return;
         const val = btn.getAttribute("data-notif") === "true";
-        if (val) await NotificationService.requestPermission();
+        if (val) {
+          const perm = await NotificationService.requestPermission();
+          if (perm !== "granted") {
+            this.store.setNotificationsEnabled(false);
+            this.showToast("Notifications are blocked or unavailable in browser settings.", "error");
+            this.renderSettingsUI();
+            return;
+          }
+        }
         this.store.setNotificationsEnabled(val);
         this.renderSettingsUI();
       });
@@ -8782,85 +9893,146 @@ document.addEventListener("DOMContentLoaded", async function () {
       });
 
       document.getElementById("btn_clear_data")?.addEventListener("click", async () => {
-        const typed = await this.showConfirmDialog({
+        const isSyncOn = this.store.syncMode === "chrome_sync";
+        const res = await this.showConfirmDialog({
           title: "Wipe All Local Data",
-          message: 'Download a backup first if you want to keep your history. This permanently deletes all tasks, habits, routines, and journal entries. Type "clear storage" to confirm.',
+          message: 'Download a backup first if you want to keep your history. This permanently deletes all tasks, goals, habits, routines, and journal entries. Type "clear storage" to confirm.',
           requireInput: true,
           inputLabel: "Confirmation",
           inputPlaceholder: "clear storage",
           matchText: "clear storage",
+          checkboxLabel: isSyncOn ? "Also wipe synced Chrome profile backup" : "",
+          checkboxDefault: false,
           okLabel: "Wipe Everything",
           danger: true
         });
-        if (typed === "clear storage") {
-          if (await Storage.closeAndDeleteDatabase()) {
-            await Storage.savePreference(Storage.TASK_SYNC_PREF, false);
-          }
-          try { localStorage.clear(); } catch (_) {}
-          window.location.reload();
+        const typed = res && typeof res === "object" ? res.value : res;
+        const wipeCloud = Boolean(res && typeof res === "object" && res.checked);
+        if (typed !== "clear storage") return;
+
+        const deleted = await Storage.closeAndDeleteDatabase();
+        if (!deleted) {
+          this.showToast("Close other open Aurora tabs and try wiping again.", "error");
+          return;
         }
+        await sendExtensionMessage({
+          type: "WIPE_LOCAL_EXTENSION_STATE",
+          payload: { wipeCloud }
+        });
+        try { localStorage.clear(); } catch (_) {}
+        window.location.reload();
       });
+    }
+
+    _updateSyncStatusUI(result) {
+      const toggle = document.getElementById("settings_chrome_task_sync");
+      const status = document.getElementById("chrome_task_sync_status");
+      const syncNow = document.getElementById("btn_chrome_task_sync_now");
+      const winSelect = document.getElementById("settings_sync_completed_window");
+      if (!toggle || !status) return;
+
+      const enabled = result?.mode === "chrome_sync" || (result?.enabled === true && result?.mode !== "off") || this.store.syncMode === "chrome_sync";
+      toggle.checked = enabled;
+      if (syncNow) syncNow.hidden = !enabled;
+      if (winSelect) winSelect.disabled = !enabled;
+
+      if (!enabled) {
+        status.textContent = "Off on this device. Your data remains local unless you turn on Chrome Sync.";
+      } else if (result?.quotaExceeded || result?.errorCode === "QUOTA_BYTES") {
+        status.textContent = "Chrome Sync quota limit reached. Active tasks are prioritized; reduce the completed history window or archive older tasks.";
+      } else if (result?.failed) {
+        status.textContent = result?.errorMessage || "Chrome could not accept this sync attempt. Your tasks are saved locally and Aurora will retry.";
+      } else if (result?.clockSkewDetected) {
+        status.textContent = "System clock difference detected between devices. Recent local edits are preserved safely.";
+      } else if (result?.skipped) {
+        status.textContent = `${result.skipped} older item(s) stayed local due to Chrome Sync size limits.`;
+      } else if (Number.isFinite(result?.bytes)) {
+        const used = (result.bytes / 1024).toFixed(1);
+        const when = result.lastSyncAt ? ` · Last synced ${new Date(result.lastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
+        status.textContent = `${used} KB used in Chrome Sync storage${when}.`;
+      } else {
+        status.textContent = "Chrome Profile Sync is active.";
+      }
     }
 
     bindChromeTaskSyncSettings(panel) {
       const toggle = panel.querySelector("#settings_chrome_task_sync");
       const status = panel.querySelector("#chrome_task_sync_status");
       const syncNow = panel.querySelector("#btn_chrome_task_sync_now");
-      let enabled = false;
+      const winSelect = panel.querySelector("#settings_sync_completed_window");
+      if (!toggle || !status) return;
+
+      let enabled = this.store.syncMode === "chrome_sync";
       let revision = 0;
 
       const showStatus = (result) => {
         if (!toggle.isConnected) return;
-        if (!enabled) {
-          status.textContent = "Off on this device. An enabled device removes expired copies the next time it syncs.";
-        } else if (result?.failed || (result && result.enabled !== true)) {
-          status.textContent = "Chrome could not accept this sync attempt. Your tasks are saved locally. Aurora will retry.";
-        } else if (result?.skipped) {
-          status.textContent = `${result.skipped} task changes have stayed on this device because of Chrome’s size limits.`;
-        } else if (Number.isFinite(result?.bytes)) {
-          const used = (result.bytes / 1024).toFixed(1);
-          status.textContent = `${used} KB in Chrome storage. Chrome manages delivery to your other devices.`;
-        } else {
-          status.textContent = "On. Chrome manages delivery to your other devices.";
-        }
+        this.syncStatusCache = result || this.syncStatusCache;
+        this._updateSyncStatusUI({ mode: enabled ? "chrome_sync" : "off", enabled, ...(result || {}) });
       };
 
       const renderPreference = () => {
         toggle.checked = enabled;
         toggle.disabled = false;
-        syncNow.hidden = !enabled;
-        showStatus();
+        if (syncNow) syncNow.hidden = !enabled;
+        if (winSelect) winSelect.disabled = !enabled;
+        showStatus(this.syncStatusCache);
       };
 
-      const request = async (type) => {
+      const request = async (type, payload) => {
         const requestedRevision = ++revision;
-        const result = await sendExtensionMessage({ type });
+        const result = await sendExtensionMessage(payload ? { type, payload } : { type });
         if (requestedRevision === revision) showStatus(result || { failed: true });
+        return result;
       };
 
       toggle.addEventListener("change", async () => {
         const nextEnabled = toggle.checked;
+        const nextMode = nextEnabled ? "chrome_sync" : "off";
         ++revision;
         toggle.disabled = true;
         try {
-          if (nextEnabled) await Storage.reconcileTaskSync([], "enable");
-          else await Storage.savePreference(Storage.TASK_SYNC_PREF, false);
+          this.store.syncMode = nextMode;
+          await Storage.savePreference(Storage.SYNC_MODE_PREF, nextMode);
+          await Storage.savePreference(Storage.TASK_SYNC_PREF, nextEnabled);
           enabled = nextEnabled;
+          const res = await request("SYNC_SET_MODE", { mode: nextMode });
+          if (!res) {
+            await request("CHROME_TASK_SYNC_REQUEST");
+          }
           renderPreference();
-          void request("CHROME_TASK_SYNC_REQUEST");
         } catch (_) {
           renderPreference();
           status.textContent = "Could not save your Chrome Sync setting. Try again.";
         }
       });
-      syncNow.addEventListener("click", () => {
-        status.textContent = "Checking Chrome Sync…";
-        void request("CHROME_TASK_SYNC_REQUEST");
+
+      winSelect?.addEventListener("change", async () => {
+        const days = parseInt(winSelect.value, 10);
+        await this.store.setSyncCompletedWindowDays(days);
+        if (enabled) {
+          status.textContent = "Updating Chrome Sync window…";
+          await request("SYNC_NOW");
+        }
       });
-      Storage.getPreference(Storage.TASK_SYNC_PREF).then(async (value) => {
-        enabled = value === undefined ? (await Storage.reconcileTaskSync([], "default")).enabled : value === true;
+
+      syncNow?.addEventListener("click", () => {
+        status.textContent = "Syncing with Chrome…";
+        void request("SYNC_NOW");
+      });
+
+      Promise.all([
+        Storage.getPreference(Storage.SYNC_MODE_PREF),
+        Storage.getPreference(Storage.TASK_SYNC_PREF)
+      ]).then(([modePref, legacyPref]) => {
+        if (modePref === "chrome_sync" || modePref === "off") {
+          enabled = modePref === "chrome_sync";
+        } else {
+          enabled = legacyPref === true;
+        }
+        this.store.syncMode = enabled ? "chrome_sync" : "off";
         renderPreference();
-        if (enabled) void request(value === undefined ? "CHROME_TASK_SYNC_REQUEST" : "CHROME_TASK_SYNC_STATUS");
+        if (enabled) void request("SYNC_GET_STATUS");
       }).catch(() => {
         status.textContent = "Could not load your Chrome Sync setting. Reopen Settings to try again.";
       });
@@ -8878,22 +10050,54 @@ document.addEventListener("DOMContentLoaded", async function () {
           this.previewTimeout = setTimeout(() => { if (this.previewAudio) this.previewAudio.pause(); }, 2200);
         } catch (_) {}
       } else {
-        SoundEffects.playCompletionChime();
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          this.previewCtx = ctx;
+          if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+            void ctx.resume().catch(() => {});
+          }
+          const t0 = ctx.currentTime;
+          [0, 0.28].forEach((offset) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(880, t0 + offset);
+            gain.gain.setValueAtTime(0.001, t0 + offset);
+            gain.gain.exponentialRampToValueAtTime(0.2, t0 + offset + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, t0 + offset + 0.18);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(t0 + offset);
+            osc.stop(t0 + offset + 0.2);
+          });
+          this.previewTimeout = setTimeout(() => {
+            if (this.previewCtx === ctx) {
+              try { ctx.close(); } catch (_) {}
+              this.previewCtx = null;
+            }
+          }, 800);
+        } catch (_) {}
       }
     }
 
     // -----------------------------------------------------------------------
-    // 8. DIALOG OPENERS & SUBMISSIONS (Task, Routine, Habit, Personality)
+    // 8. DIALOG OPENERS & SUBMISSIONS (Task, Routine, Habit, Goal, Personality)
     // -----------------------------------------------------------------------
     openBottomSheet(task = null, initialData = null) {
       if (!this.taskDialog) return;
       this.taskSheetFromQuickAdd = Boolean(initialData?.fromQuickAdd);
+      this.populateGoalDropdowns();
       const dateChips = this.sheetForm ? this.sheetForm.querySelectorAll(".date_chip") : [];
       const dateInput = document.getElementById("task_due_date");
+      const dueTimeInput = document.getElementById("task_due_time");
       const urlInput = document.getElementById("task_url");
       const advDetails = document.getElementById("sheet_advanced_details");
       const durationSelect = document.getElementById("task_duration");
       durationSelect?.querySelector("[data-custom-duration]")?.remove();
+
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
 
       if (task) {
         this.activeEditingTaskId = task.id;
@@ -8901,11 +10105,11 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (this.sheetSubmitBtn) this.sheetSubmitBtn.textContent = "Save Changes";
         if (this.sheetDeleteBtn) this.sheetDeleteBtn.hidden = false;
 
-        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
         setVal("task_title", task.title || "");
         setVal("task_desc", task.description || "");
         if (urlInput) urlInput.value = task.url || "";
         setVal("task_due_date", task.isLater ? "" : (task.dueDate || getLocalDateString()));
+        if (dueTimeInput) dueTimeInput.value = task.dueTime || "";
         setVal("task_priority", task.priority || "Medium");
         this.updatePriorityPillsUI(task.priority || "Medium");
         const taskCatEl = document.getElementById("task_category");
@@ -8916,6 +10120,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           taskCatEl.insertBefore(opt, taskCatEl.options[taskCatEl.options.length - 1]);
         }
         setVal("task_category", task.category || "");
+        setVal("task_goal", task.goalId ? String(task.goalId) : "");
         const duration = String(task.estimatedDuration || 25);
         if (durationSelect && !Array.from(durationSelect.options).some((option) => option.value === duration)) {
           const option = new Option(duration + " mins", duration);
@@ -8924,7 +10129,15 @@ document.addEventListener("DOMContentLoaded", async function () {
         }
         setVal("task_duration", duration);
         setVal("task_recurring", task.recurring || "none");
-        if (advDetails) advDetails.open = Boolean(task.recurring && task.recurring !== "none");
+        setVal("task_recurring_interval", String(task.recurrenceRule?.interval || 2));
+        setVal("task_recurring_unit", task.recurrenceRule?.unit || "weeks");
+        setVal("task_recurring_end_date", task.recurrenceEndDate || "");
+
+        const hasAdvanced = Boolean(
+          task.description || task.url || task.category || task.goalId ||
+          (task.recurring && task.recurring !== "none") || task.recurrenceEndDate
+        );
+        if (advDetails) advDetails.open = hasAdvanced;
 
         const todayStr = getLocalDateString();
         const tomStr = getNDaysFromNow(1);
@@ -8952,20 +10165,28 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (this.sheetSubmitBtn) this.sheetSubmitBtn.textContent = "Add task";
         if (this.sheetDeleteBtn) this.sheetDeleteBtn.hidden = true;
         if (this.sheetForm) this.sheetForm.reset();
-        if (advDetails) advDetails.open = false;
 
         const initPri = initialData?.priority || this.quickAddState.priority || "Medium";
         const initCat = initialData?.category || this.quickAddState.category || "";
+        const initGoalId = initialData?.goalId ? String(initialData.goalId) : "";
         const dateMode = initialData?.dateMode || this.quickAddState.dateMode || "today";
-        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
         setVal("task_title", initialData?.title || "");
-        setVal("task_desc", "");
+        setVal("task_desc", initialData?.description || "");
         if (urlInput) urlInput.value = initialData?.url || "";
+        if (dueTimeInput) dueTimeInput.value = initialData?.dueTime || "";
         setVal("task_priority", initPri);
         this.updatePriorityPillsUI(initPri);
         setVal("task_category", initCat);
-        setVal("task_duration", "25");
-        setVal("task_recurring", "none");
+        setVal("task_goal", initGoalId);
+        setVal("task_duration", String(initialData?.estimatedDuration || 25));
+        setVal("task_recurring", initialData?.recurring || "none");
+        setVal("task_recurring_interval", "2");
+        setVal("task_recurring_unit", "weeks");
+        setVal("task_recurring_end_date", "");
+
+        if (advDetails) {
+          advDetails.open = Boolean(initGoalId || initialData?.url || initialData?.description || initCat);
+        }
 
         dateChips.forEach((c) => c.classList.remove("active"));
         if (dateInput) { dateInput.hidden = true; dateInput.style.display = "none"; }
@@ -8975,12 +10196,21 @@ document.addEventListener("DOMContentLoaded", async function () {
         } else if (dateMode === "later") {
           setVal("task_due_date", "");
           document.getElementById("chip_do_later")?.classList.add("active");
+        } else if (initialData?.dueDate) {
+          setVal("task_due_date", initialData.dueDate);
+          if (initialData.dueDate === getLocalDateString()) {
+            this.sheetForm?.querySelector('.date_chip[data-days="0"]')?.classList.add("active");
+          } else {
+            document.getElementById("chip_custom_date")?.classList.add("active");
+            if (dateInput) { dateInput.hidden = false; dateInput.style.display = "block"; }
+          }
         } else {
           setVal("task_due_date", getLocalDateString());
           this.sheetForm?.querySelector('.date_chip[data-days="0"]')?.classList.add("active");
         }
       }
 
+      this._syncTaskRecurringControls?.();
       dateChips.forEach((chip) => chip.setAttribute("aria-pressed", String(chip.classList.contains("active"))));
       const saveError = document.getElementById("task_save_error");
       if (saveError) saveError.hidden = true;
@@ -9013,6 +10243,17 @@ document.addEventListener("DOMContentLoaded", async function () {
         }
         return;
       }
+
+      const customChipActive = document.getElementById("chip_custom_date")?.classList.contains("active");
+      let dueDate = document.getElementById("task_due_date")?.value || "";
+      if (customChipActive && !dueDate) {
+        if (saveError) {
+          saveError.textContent = "Select a due date for the custom schedule.";
+          saveError.hidden = false;
+        }
+        document.getElementById("task_due_date")?.focus();
+        return;
+      }
       if (saveError) saveError.hidden = true;
 
       this.taskSavePending = true;
@@ -9026,17 +10267,41 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       const description = (document.getElementById("task_desc")?.value || "").trim();
       const url = sanitizeUrl(document.getElementById("task_url")?.value || "");
-      let dueDate = document.getElementById("task_due_date")?.value || "";
+      const dueTime = (document.getElementById("task_due_time")?.value || "").trim();
+      const goalId = document.getElementById("task_goal")?.value || "";
       const priority = document.getElementById("task_priority")?.value || "Medium";
       const rawCat = document.getElementById("task_category")?.value || "";
       const category = rawCat === "custom" ? "" : rawCat;
       const estimatedDuration = parseInt(document.getElementById("task_duration")?.value, 10) || 25;
       const recurring = document.getElementById("task_recurring")?.value || "none";
+      const recurrenceRule = recurring === "custom"
+        ? {
+            interval: Math.max(1, parseInt(document.getElementById("task_recurring_interval")?.value, 10) || 2),
+            unit: document.getElementById("task_recurring_unit")?.value || "weeks"
+          }
+        : null;
+      const recurrenceEndDate = recurring !== "none"
+        ? (document.getElementById("task_recurring_end_date")?.value || "")
+        : "";
       const doLaterChip = document.getElementById("chip_do_later");
       const isLater = Boolean((doLaterChip && doLaterChip.classList.contains("active")) || !dueDate);
       if (!dueDate) dueDate = getLocalDateString();
 
-      const data = { title, description, url, dueDate, priority, category, estimatedDuration, recurring, isLater };
+      const data = {
+        title,
+        description,
+        url,
+        dueDate,
+        dueTime,
+        goalId,
+        priority,
+        category,
+        estimatedDuration,
+        recurring,
+        recurrenceRule,
+        recurrenceEndDate,
+        isLater
+      };
       const editingId = this.activeEditingTaskId;
       let saved;
       try {
@@ -9090,6 +10355,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (options) options.open = false;
       const weekdays = this.routineForm?.querySelector("fieldset");
       if (weekdays) weekdays.hidden = Boolean(block?.date);
+      if (this.routineDeleteBtn) this.routineDeleteBtn.hidden = !block;
 
       if (block) {
         this.activeEditingRoutineId = block.id;
@@ -9165,8 +10431,15 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     openHabitSheet(habit = null) {
       if (!this.habitDialog) return;
+      this.populateGoalDropdowns();
       const titleEl = document.getElementById("habit_sheet_title");
       const submitBtn = document.getElementById("habit_sheet_submit");
+      if (this.habitDeleteBtn) this.habitDeleteBtn.hidden = !habit;
+
+      const goalSel = document.getElementById("habit_goal");
+      const schedSel = document.getElementById("habit_schedule_type");
+      const targetSel = document.getElementById("habit_weekly_target");
+
       if (habit) {
         this.activeEditingHabitId = habit.id;
         if (titleEl) titleEl.textContent = "Edit Habit";
@@ -9174,12 +10447,26 @@ document.addEventListener("DOMContentLoaded", async function () {
         document.getElementById("habit_title").value = habit.title || "";
         document.getElementById("habit_category").value = habit.category || "";
         document.getElementById("habit_color").value = habit.color || "indigo";
+        if (goalSel) goalSel.value = habit.goalId ? String(habit.goalId) : "";
+        if (schedSel) schedSel.value = habit.scheduleType || "daily";
+        if (targetSel) targetSel.value = String(habit.weeklyTarget || 3);
+        const schedDays = Array.isArray(habit.scheduleDays) ? habit.scheduleDays : [];
+        this.habitForm?.querySelectorAll("input[name='habit_schedule_days']").forEach((cb) => {
+          cb.checked = schedDays.includes(cb.value);
+        });
       } else {
         this.activeEditingHabitId = null;
         if (titleEl) titleEl.textContent = "New Atomic Habit";
         if (submitBtn) submitBtn.textContent = "Create Habit";
         this.habitForm?.reset();
+        if (goalSel) goalSel.value = "";
+        if (schedSel) schedSel.value = "daily";
+        if (targetSel) targetSel.value = "3";
+        this.habitForm?.querySelectorAll("input[name='habit_schedule_days']").forEach((cb) => {
+          cb.checked = ["Mon", "Tue", "Wed", "Thu", "Fri"].includes(cb.value);
+        });
       }
+      this._syncHabitScheduleFields?.();
       this.openDialog(this.habitDialog);
       setTimeout(() => document.getElementById("habit_title")?.focus(), 40);
     }
@@ -9188,6 +10475,69 @@ document.addEventListener("DOMContentLoaded", async function () {
       this.closeDialog(this.habitDialog);
       this.activeEditingHabitId = null;
       this.isSubmitting = false;
+    }
+
+    openGoalSheet(goal = null) {
+      if (!this.goalDialog) return;
+      const titleEl = document.getElementById("goal_sheet_title");
+      const submitBtn = document.getElementById("goal_sheet_submit");
+      const errEl = document.getElementById("goal_save_error");
+      if (errEl) errEl.hidden = true;
+      if (this.goalDeleteBtn) this.goalDeleteBtn.hidden = !goal;
+
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+      if (goal) {
+        this.activeEditingGoalId = goal.id;
+        if (titleEl) titleEl.textContent = "Edit Goal";
+        if (submitBtn) submitBtn.textContent = "Save Goal";
+        setVal("goal_title", goal.title || "");
+        setVal("goal_desc", goal.description || "");
+        setVal("goal_target_date", goal.targetDate || "");
+        setVal("goal_category", goal.category || "");
+        setVal("goal_color", goal.color || "indigo");
+        setVal("goal_status", goal.status || "active");
+        this.goalDialogMilestones = Array.isArray(goal.milestones)
+          ? goal.milestones.map((m) => ({ ...m }))
+          : [];
+      } else {
+        this.activeEditingGoalId = null;
+        if (titleEl) titleEl.textContent = "New Goal";
+        if (submitBtn) submitBtn.textContent = "Create Goal";
+        this.goalForm?.reset();
+        setVal("goal_color", "indigo");
+        setVal("goal_status", "active");
+        this.goalDialogMilestones = [];
+      }
+
+      const msInput = document.getElementById("goal_milestone_add_input");
+      if (msInput) msInput.value = "";
+      this.renderGoalDialogMilestones();
+      this.openDialog(this.goalDialog);
+      setTimeout(() => document.getElementById("goal_title")?.focus(), 40);
+    }
+
+    closeGoalSheet() {
+      this.closeDialog(this.goalDialog);
+      this.activeEditingGoalId = null;
+      this.goalDialogMilestones = [];
+      this.isSubmitting = false;
+    }
+
+    renderGoalDialogMilestones() {
+      const container = document.getElementById("goal_milestones_editor");
+      if (!container) return;
+      const visible = this.goalDialogMilestones.filter((m) => m && !m.deletedAt);
+      if (visible.length === 0) {
+        container.innerHTML = `<span class="field_hint">No milestones yet. Add checkpoints to track goal completion.</span>`;
+        return;
+      }
+      container.innerHTML = visible.map((m) => `
+        <div class="goal_milestone_editor_row">
+          <input type="checkbox" data-goal-ms-toggle="${escapeHTML(String(m.id))}" ${m.completed ? "checked" : ""} aria-label="Toggle milestone ${escapeHTML(m.title)}">
+          <span>${escapeHTML(m.title)}</span>
+          <button type="button" class="sub_delete_btn" data-goal-ms-remove="${escapeHTML(String(m.id))}" aria-label="Remove milestone">✕</button>
+        </div>
+      `).join("");
     }
 
     // -----------------------------------------------------------------------
@@ -9294,6 +10644,10 @@ document.addEventListener("DOMContentLoaded", async function () {
           updatedAt: new Date().toISOString()
         };
         this.store.setPersonalityProfile(profile);
+        const pacingPreset = PACING_TIMER_PRESETS[profile.pacing];
+        if (pacingPreset) {
+          this.store.setTimerPrefs({ ...this.store.timerPrefs, ...pacingPreset });
+        }
         this.closePersonalityQuiz();
         this.showToast(`${profile.archetype} profile activated`, "success");
       }
@@ -9497,9 +10851,11 @@ document.addEventListener("DOMContentLoaded", async function () {
       });
       document.getElementById("btn_launch_morning_micro_start")?.addEventListener("click", () => {
         this.store.setView("focus");
-        this.store.timer.duration = 120;
-        this.store.timer.totalDuration = 120;
-        this.store.startTimer(plan.keystoneTaskId || null);
+        this.store.startTimer(plan.keystoneTaskId || null, {
+          mode: "pomodoro",
+          durationSec: 120,
+          isMicroStart: true
+        });
       });
       document.getElementById("btn_complete_morning_micro_start")?.addEventListener("click", () => {
         this.saveTomorrowPlan({ ...plan, microStarterDone: true });
@@ -9545,8 +10901,8 @@ document.addEventListener("DOMContentLoaded", async function () {
             <div class="today_ai_actions">
               <button type="button" id="btn_today_ai_plan" class="today_ai_btn primary">Plan Today</button>
               <button type="button" id="btn_today_ai_prioritize" class="today_ai_btn secondary">Smart Order</button>
-              ${this.geminiApiKey ? `<button type="button" id="btn_today_gemini_plan" class="today_ai_btn secondary" title="Sends up to 25 task titles, priorities, tags, and durations to Google Gemini">AI Plan (Gemini)</button>` : ""}
-              ${this.todayAIPlan || this.todayAITaskOrder ? `<button type="button" id="btn_today_ai_reset" class="today_ai_btn text_only">Reset</button>` : ""}
+              ${this.geminiApiKey ? `<button type="button" id="btn_today_gemini_plan" class="today_ai_btn secondary" ${this.todayAIPlanBusy ? "disabled" : ""} title="Sends up to 25 task titles, priorities, tags, and durations to Google Gemini">AI Plan (Gemini)</button>` : ""}
+              ${this.todayAIPlan || this.todayAITaskOrder ? `<button type="button" id="btn_today_ai_reset" class="today_ai_btn text_only">${this.todayAITaskOrder && !this.todayAIPlan ? "Reset AI Order" : "Reset"}</button>` : ""}
             </div>
           </div>
           ${this.geminiApiKey ? `<p class="field_hint">Plan Today and Smart Order run locally. AI Plan sends task titles, priorities, tags, and durations to Google Gemini.</p>` : ""}
@@ -9617,6 +10973,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     async generateTodayAIPlan(todayTasks) {
+      if (this.todayAIPlanBusy) return;
       if (todayTasks.length === 0) {
         this.showToast("Add at least 1 task for today first", "info");
         return;
@@ -9626,6 +10983,9 @@ document.addEventListener("DOMContentLoaded", async function () {
         return;
       }
 
+      this.todayAIPlanBusy = true;
+      const aiBtn = document.getElementById("btn_today_gemini_plan");
+      if (aiBtn) aiBtn.disabled = true;
       const resultEl = document.getElementById("today_ai_plan_result");
       if (resultEl) resultEl.innerHTML = `<div class="ai_coach_loading">Planning today's focus with Gemini...</div>`;
 
@@ -9640,15 +11000,15 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       try {
         const cap = this.personalityProfile?.capacityLimit || 3;
+        const exampleId = JSON.stringify(capped[0].id);
         const { data } = await this.callGeminiWithFallback({
-          contents: [{ parts: [{ text: `Select top ${cap} tasks for today and put excess in overflowTasks. Tasks: ${JSON.stringify(capped)}. Return ONLY JSON: {"executiveSummary":"...","topFocusTaskId":${capped[0].id},"antiProcrastinationTip":"...","recommendedOrder":[{"taskId":${capped[0].id},"order":1,"timeSlot":"09:00-09:30"}],"overflowTasks":[{"taskId":0,"reason":"..."}]}` }] }],
+          contents: [{ parts: [{ text: `Select top ${cap} tasks for today and put excess in overflowTasks. Tasks: ${JSON.stringify(capped)}. Return ONLY JSON: {"executiveSummary":"...","topFocusTaskId":${exampleId},"antiProcrastinationTip":"...","recommendedOrder":[{"taskId":${exampleId},"order":1,"timeSlot":"09:00-09:30"}],"overflowTasks":[{"taskId":${exampleId},"reason":"..."}]}` }] }],
           generationConfig: { temperature: 0.2, responseMimeType: "application/json" }
         });
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-        const plan = JSON.parse(text);
+        const plan = extractGeminiJSON(data, "Gemini returned an unreadable daily plan. Try again.");
         this.todayAIPlan = plan;
         if (Array.isArray(plan.recommendedOrder)) {
-          this.todayAITaskOrder = plan.recommendedOrder.map((r) => r.taskId);
+          this.todayAITaskOrder = plan.recommendedOrder.map((r) => String(r.taskId));
         }
         this.renderTodayTaskList();
       } catch (err) {
@@ -9657,6 +11017,10 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.todayAIPlan = fallback;
         this.todayAITaskOrder = fallback.recommendedOrder.map((r) => r.taskId);
         this.renderTodayTaskList();
+      } finally {
+        this.todayAIPlanBusy = false;
+        const btn = document.getElementById("btn_today_gemini_plan");
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -9675,8 +11039,12 @@ document.addEventListener("DOMContentLoaded", async function () {
     renderTodayAIPlanDetails(plan, todayTasks) {
       const el = document.getElementById("today_ai_plan_result");
       if (!el) return;
-      const top = this.store.getTaskById(plan.topFocusTaskId) || todayTasks[0];
-      const overflow = Array.isArray(plan.overflowTasks) ? plan.overflowTasks.filter((o) => this.store.getTaskById(o.taskId)) : [];
+      const top = (plan.topFocusTaskId !== null && plan.topFocusTaskId !== undefined
+        ? this.store.getTaskById(String(plan.topFocusTaskId))
+        : null) || todayTasks[0];
+      const overflow = Array.isArray(plan.overflowTasks)
+        ? plan.overflowTasks.filter((o) => o && o.taskId !== undefined && this.store.getTaskById(String(o.taskId)))
+        : [];
 
       el.innerHTML = `
         <div class="today_ai_plan_card">
@@ -9690,7 +11058,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       document.getElementById("btn_ai_launch_top_task")?.addEventListener("click", () => {
         if (!top) return;
         this.store.setView("focus");
-        this.store.startTimer(top.id);
+        const dur = (top.estimatedDuration || this.store.getConfiguredMinutes("pomodoro")) * 60;
+        this.store.startTimer(top.id, { mode: "pomodoro", durationSec: dur });
       });
 
       document.getElementById("btn_defer_overflow_tasks")?.addEventListener("click", () => {
@@ -9841,15 +11210,18 @@ document.addEventListener("DOMContentLoaded", async function () {
       });
 
       document.getElementById("btn_lock_tomorrow_blueprint")?.addEventListener("click", () => {
-        const selected = items.filter((i) => i.selected && this.store.getTaskById(i.taskId));
+        const selected = items.filter((i) => {
+          const live = this.store.getTaskById(i.taskId);
+          return i.selected && live && !live.completed;
+        });
         if (selected.length === 0) {
-          this.showToast("Select at least 1 task to lock in tomorrow", "info");
+          this.showToast("Select at least 1 active task to lock in tomorrow", "info");
           return;
         }
         const updates = [];
         selected.forEach((item) => {
           const live = this.store.getTaskById(item.taskId);
-          if (live && (live.isLater || live.dueDate !== tomStr)) {
+          if (live && !live.completed && (live.isLater || live.dueDate !== tomStr)) {
             updates.push({ id: live.id, data: { dueDate: tomStr, isLater: false } });
           }
         });
@@ -9882,17 +11254,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         contents: [{ parts: [{ text: `Break down task "${task.title}" (${task.description || "no notes"}) into 3-5 small actionable subtasks. Return ONLY JSON: {"firstMicroStep":"...","subtasks":["step 1","step 2","step 3"]}` }] }],
         generationConfig: { temperature: 0.2, responseMimeType: "application/json" }
       });
-      const parts = data.candidates?.[0]?.content?.parts || [];
-      const rawText = (parts.find((p) => !p.thought && typeof p.text === "string")?.text || parts[0]?.text || "")
-        .trim()
-        .replace(/^```(?:json)?\s*/i, "")
-        .replace(/\s*```$/, "");
-      let parsed;
-      try {
-        parsed = JSON.parse(rawText || "{}");
-      } catch (_) {
-        throw new Error("Gemini returned an unreadable task breakdown. Try again.");
-      }
+      const parsed = extractGeminiJSON(data, "Gemini returned an unreadable task breakdown. Try again.");
       const firstMicroStep = typeof parsed.firstMicroStep === "string" ? parsed.firstMicroStep.trim() : "";
       const subtasks = Array.isArray(parsed.subtasks)
         ? parsed.subtasks.filter((step) => typeof step === "string" && step.trim()).map((step) => step.trim())
@@ -9977,6 +11339,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     async analyzeHabitsWithAI(customPrompt = null) {
+      if (this.habitCoachBusy) return;
       const box = document.getElementById("habit_ai_coach_results");
       if (!box) return;
       if (!this.geminiApiKey) {
@@ -9987,6 +11350,10 @@ document.addEventListener("DOMContentLoaded", async function () {
         box.innerHTML = `<div class="ai_coach_placeholder"><p>Add at least 1 habit first.</p></div>`;
         return;
       }
+
+      this.habitCoachBusy = true;
+      const aiBtn = document.getElementById("btn_ai_analyze_habits");
+      if (aiBtn) aiBtn.disabled = true;
 
       box.innerHTML = `<div class="ai_coach_loading">Analyzing your habit consistency...</div>`;
       const summary = this.store.habits.slice(0, 30).map((h) => ({
@@ -10001,7 +11368,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           contents: [{ parts: [{ text: `You are an Atomic Habits coach. Habits: ${JSON.stringify(summary)}. Question: "${customPrompt || "Diagnose consistency and suggest habit stacking."}". Return ONLY JSON: {"diagnosis":"...","stackingBlueprints":["After X, I will Y"],"weeklyChallenge":"..."}` }] }],
           generationConfig: { temperature: 0.3, responseMimeType: "application/json" }
         });
-        const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || "{}");
+        const parsed = extractGeminiJSON(data, "Habit coach returned an unreadable response. Try again.");
         const stacks = Array.isArray(parsed.stackingBlueprints) ? parsed.stackingBlueprints : [];
         // Safe strictly-escaped DOM markup (ZERO raw LLM HTML!)
         box.innerHTML = `
@@ -10030,6 +11397,9 @@ document.addEventListener("DOMContentLoaded", async function () {
         });
       } catch (err) {
         box.innerHTML = `<div class="ai_coach_placeholder"><p>Coach unavailable: ${escapeHTML(err.message || "Network error")}</p></div>`;
+      } finally {
+        this.habitCoachBusy = false;
+        if (aiBtn) aiBtn.disabled = false;
       }
     }
 
@@ -10108,11 +11478,35 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (chk) this.triggerElementCelebration(chk);
     }
 
-    triggerElementCelebration(elementOrId) {
+    triggerElementCelebration(elementOrId, payload = null) {
       if (prefersReducedMotion()) return;
-      const node = typeof elementOrId === "string" ? document.getElementById(elementOrId) : elementOrId;
+      let node = null;
+      if (payload?.habitId && payload?.habitDate) {
+        const candidates = [
+          `today_habit_checkbox_${payload.habitId}_${payload.habitDate}`,
+          `matrix_habit_checkbox_${payload.habitId}_${payload.habitDate}`,
+          `card_habit_checkbox_${payload.habitId}_${payload.habitDate}`
+        ];
+        if (typeof elementOrId === "string" && !candidates.includes(elementOrId)) {
+          candidates.push(elementOrId);
+        }
+        for (let i = 0; i < candidates.length; i++) {
+          const el = document.getElementById(candidates[i]);
+          if (el) {
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              node = el;
+              break;
+            }
+          }
+        }
+      } else {
+        node = typeof elementOrId === "string" ? document.getElementById(elementOrId) : elementOrId;
+      }
       if (!node) return;
       const rect = node.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
       const colors = ["#6366f1", "#10b981", "#f43f5e", "#f59e0b"];
       const x = rect.left + rect.width / 2;
       const y = rect.top + rect.height / 2;
@@ -10135,15 +11529,28 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
     }
 
-    checkOverdueDeadlines() {
+    async checkOverdueDeadlines() {
+      if (!this.store.notificationsEnabled) return;
       const today = getLocalDateString();
+      if (this.store.overdueNotifiedDate === today) return;
+      const localDate = await Storage.getExtensionLocal("aurora_overdue_notified_date", "");
+      if (localDate === today) {
+        this.store.overdueNotifiedDate = today;
+        return;
+      }
+
       let overdue = 0;
       for (let i = 0; i < this.store.tasks.length; i++) {
         const t = this.store.tasks[i];
-        if (t.id !== "general_focus" && !t.completed && !t.isLater && t.dueDate < today) overdue += 1;
+        if (t.id !== "general_focus" && !t.completed && !t.isLater && t.dueDate && t.dueDate < today) overdue += 1;
       }
       if (overdue > 0) {
+        this.store.overdueNotifiedDate = today;
+        await Storage.savePreference("overdue_notified_date", today);
+        await Storage.setExtensionLocal("aurora_overdue_notified_date", today);
+        Storage.broadcastDataChanged("preferences");
         setTimeout(() => {
+          if (!this.store.notificationsEnabled) return;
           NotificationService.send(
             "Overdue Focus Items",
             { body: `You have ${overdue} overdue task${overdue === 1 ? "" : "s"} waiting.` },
