@@ -2860,6 +2860,10 @@ document.addEventListener("DOMContentLoaded", async function () {
       // Fallback for non-extension HTTP preview mode
       const saved = await Storage.getExtensionLocal("aurora_timer_state", null);
       if (saved && typeof saved === "object") {
+        if (saved.alarmActive) {
+          saved.alarmActive = false;
+          Storage.setExtensionLocal("aurora_timer_state", { ...saved, updatedAt: Date.now() }).catch(() => {});
+        }
         this._applyRemoteTimerState(saved);
       }
     }
@@ -3404,7 +3408,11 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (wasActive) {
         this.emit("alarmStateChanged", false);
         if (!skipRemote) {
-          sendExtensionMessage({ type: "TIMER_DISMISS_ALARM" });
+          if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+            sendExtensionMessage({ type: "TIMER_DISMISS_ALARM" });
+          } else {
+            this._mirrorTimerStateLocal();
+          }
         }
       }
     }

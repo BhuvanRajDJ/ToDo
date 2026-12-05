@@ -1526,6 +1526,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (chrome.offscreen?.closeDocument) {
             await chrome.offscreen.closeDocument().catch(() => {});
           }
+          await runTimerMutation(async () => {
+            const current = await readTimerState();
+            if (!current.alarmActive) return;
+            const saved = await writeTimerState({ ...current, alarmActive: false });
+            await syncBadgeForTimer(saved);
+            await broadcastToPanels({ type: "TIMER_STATE_UPDATED", state: saved });
+          });
           sendResponse({ success: true });
           break;
         }
