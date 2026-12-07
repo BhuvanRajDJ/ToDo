@@ -9,7 +9,7 @@
  * 5. Active Tab Capture, Context Menu ("Add to Aurora Today"), Wipe & Tier 1 Sync message routing
  */
 
-importScripts("sync_engine.js", "storage.js", "chrome_task_sync.js");
+importScripts("sync_engine.js", "storage.js", "drive_sync.js", "chrome_task_sync.js");
 
 const TIMER_STATE_KEY = "aurora_timer_state";
 const TIMER_COMPLETIONS_KEY = "aurora_timer_completions";
@@ -1091,7 +1091,10 @@ async function wipeExtensionState({ wipeCloud = false } = {}) {
     "aurora_gemini_models",
     "aurora_gemini_live_model",
     "aurora_chrome_task_sync_status",
-    "aurora_sync_rate_state"
+    "aurora_sync_rate_state",
+    "aurora_drive_auth",
+    "aurora_drive_sync_meta",
+    "aurora_drive_client_id"
   ]).catch(() => {});
 
   if (wipeCloud) {
@@ -1105,6 +1108,9 @@ async function wipeExtensionState({ wipeCloud = false } = {}) {
       if (keysToRemove.length > 0) {
         await chrome.storage.sync.remove(keysToRemove).catch(() => {});
       }
+    }
+    if (typeof AuroraDriveSync?.wipeCloud === "function") {
+      await AuroraDriveSync.wipeCloud();
     }
   }
 
@@ -1345,19 +1351,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       switch (message.type) {
         case "CHROME_TASK_SYNC_STATUS":
         case "SYNC_GET_STATUS": {
-          const status = await AuroraChromeTaskSync.getStatus();
+          const mode = await AuroraStorage.getPreference(AuroraStorage.SYNC_MODE_PREF, "off");
+          const status = mode === "google_drive"
+            ? await AuroraDriveSync.getStatus()
+            : await AuroraChromeTaskSync.getStatus();
           sendResponse({ success: true, ...status });
           break;
         }
 
         case "CHROME_TASK_SYNC_REQUEST": {
-          const res = await AuroraChromeTaskSync.request(message.payload || {});
+          const mode = await AuroraStorage.getPreference(AuroraStorage.SYNC_MODE_PREF, "off");
+          const res = mode === "google_drive"
+            ? await AuroraDriveSync.request(message.payload || {})
+            : await AuroraChromeTaskSync.request(message.payload || {});
           sendResponse({ success: true, ...res });
           break;
         }
 
         case "SYNC_NOW": {
-          const res = await AuroraChromeTaskSync.syncNow();
+          const mode = await AuroraStorage.getPreference(AuroraStorage.SYNC_MODE_PREF, "off");
+          const res = mode === "google_drive"
+            ? await AuroraDriveSync.syncNow()
+            : await AuroraChromeTaskSync.syncNow();
           sendResponse({ success: !res?.failed, ...res });
           break;
         }
@@ -1365,6 +1380,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         case "SYNC_SET_MODE": {
           const res = await AuroraChromeTaskSync.setMode(message.payload ?? message);
           sendResponse({ success: true, ...res });
+          break;
+        }
+
+        case "DRIVE_SIGN_IN": {
+          const res = await AuroraDriveSync.signIn(message.payload || {});
+          sendResponse({ success: !res?.failed, ...res });
+          break;
+        }
+
+        case "DRIVE_SIGN_OUT": {
+          const res = await AuroraDriveSync.signOut();
+          const status = await AuroraDriveSync.getStatus();
+          sendResponse({ success: true, ...res, ...status });
+          break;
+        }
+
+        case "DRIVE_SET_CLIENT_ID": {
+          const res = await AuroraDriveSync.setCustomClientId(message.payload?.clientId);
+          const status = await AuroraDriveSync.getStatus();
+          sendResponse({ success: true, ...res, ...status });
+          break;
+        }
+
+        case "SYNC_RESOLVE_MISMATCH": {
+          const res = await AuroraChromeTaskSync.resolveAccountMismatch(message.payload?.resolution || "merge");
+          sendResponse({ success: !res?.failed, ...res });
           break;
         }
 

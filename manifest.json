@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Aurora Companion",
   "version": "1.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy21qMpfj1OJJphu4BgSktJQV1WT2V6Up7hQIOGo5w8G+zr7yr0OTpuCOXZ3gshUCBujzwV77RVP3AZXMq1igvFqWOQEqrPTxf4dhd4R8j11dGTS9iO3cjpDvuBQihqHD9JExnQ9MyTk4pvwwy5AFL0zyEhQ/rvzgoqAf+jOIv7617wxgNvZSUWvT/lMIxmx/YokmfcsoT+jx3po3GN0tQepHv4cPBb2M8dEO6HYCyTfywxgUJa8m/oN4TMZm7h91PbriCxfWh/2meikgPMWDn/mCn8BGo2JFlcmrZLkBcdR4HUMMhy8QgMqlAsvvKHlokDLJn6WCrmM5vsAO6uDFSwIDAQAB",
   "description": "Executive circadian productivity companion for focus, habits, and daily flow.",
   "permissions": [
     "sidePanel",
@@ -10,8 +11,21 @@
     "alarms",
     "notifications",
     "contextMenus",
-    "offscreen"
+    "offscreen",
+    "identity"
   ],
+  "host_permissions": [
+    "https://www.googleapis.com/*",
+    "https://accounts.google.com/*",
+    "https://oauth2.googleapis.com/*"
+  ],
+  "oauth2": {
+    "client_id": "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",
+    "scopes": [
+      "https://www.googleapis.com/auth/drive.appdata",
+      "https://www.googleapis.com/auth/userinfo.email"
+    ]
+  },
   "storage": {
     "managed_schema": "managed_storage.json"
   },

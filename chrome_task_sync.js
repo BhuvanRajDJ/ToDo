@@ -181,10 +181,20 @@ const AuroraChromeTaskSync = (() => {
 
   async function getSyncMode() {
     const mode = await Storage.getPreference(Storage.SYNC_MODE_PREF, undefined);
-    if (mode === "chrome_sync" || mode === "off") return mode;
+    if (mode === "chrome_sync" || mode === "google_drive" || mode === "off") return mode;
     const legacy = await Storage.getPreference(Storage.TASK_SYNC_PREF, undefined);
     if (legacy === true) return "chrome_sync";
     return "off";
+  }
+
+  async function getProfileAccountId() {
+    if (!chrome.identity?.getProfileUserInfo) return "";
+    try {
+      const info = await chrome.identity.getProfileUserInfo({ accountStatus: "ANY" });
+      return String(info?.id || info?.email || "").trim();
+    } catch (_) {
+      return "";
+    }
   }
 
   async function report(status) {
@@ -254,7 +264,7 @@ const AuroraChromeTaskSync = (() => {
     }
   }
 
-  async function syncNow() {
+  async function syncNow(options = {}) {
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
@@ -264,7 +274,9 @@ const AuroraChromeTaskSync = (() => {
     const mode = await getSyncMode();
     if (mode !== "chrome_sync") {
       await clearSyncAlarms();
-      return report({ enabled: false, mode: "off" });
+      return mode === "google_drive"
+        ? { enabled: true, mode: "google_drive" }
+        : report({ enabled: false, mode: "off" });
     }
 
     await ensureDailyAlarm(false);
@@ -276,7 +288,11 @@ const AuroraChromeTaskSync = (() => {
       const dirtyBefore = await Storage.getDirtySyncRecords();
       const dirtyEntityKeys = new Set(dirtyBefore.map((r) => r.entityKey).filter(Boolean));
 
-      const snapshot = await chrome.storage.sync.get(null);
+      const [snapshot, currentAccountId, storedAccountId] = await Promise.all([
+        chrome.storage.sync.get(null),
+        getProfileAccountId(),
+        Storage.getPreference(Storage.SYNC_ACCOUNT_ID_PREF, "")
+      ]);
       const auRaw = {};
       let nonAuroraBytes = 0;
       let nonAuroraCount = 0;
@@ -302,17 +318,42 @@ const AuroraChromeTaskSync = (() => {
         }
       }
 
+      const manifestKey = Engine.KEY_PREFIXES.manifest;
+      const remoteAccountId = String(decompressedRecords[manifestKey]?.accountId || "").trim();
+      const normalizedStoredId = String(storedAccountId || "").trim();
+
+      if (!options.ignoreAccountMismatch && currentAccountId) {
+        const localMismatch = normalizedStoredId && normalizedStoredId !== currentAccountId;
+        const remoteMismatch = remoteAccountId && remoteAccountId !== currentAccountId;
+        if (localMismatch || remoteMismatch) {
+          return report({
+            enabled: true,
+            mode: "chrome_sync",
+            failed: true,
+            accountMismatch: true,
+            errorCode: "ACCOUNT_MISMATCH",
+            currentAccountId,
+            remoteAccountId: remoteAccountId || normalizedStoredId,
+            errorMessage: "Chrome profile Google account changed. Choose Merge, Keep Local, or Replace Local in Settings."
+          });
+        }
+      }
+
+      if (currentAccountId && normalizedStoredId !== currentAccountId) {
+        await Storage.savePreference(Storage.SYNC_ACCOUNT_ID_PREF, currentAccountId);
+      }
+
       const applyResult = await Storage.applyRemoteSyncBundle(decompressedRecords, { nowMs });
       if (applyResult.deletedTaskIds?.length > 0) {
         await handleRemoteTaskDeletes(applyResult.deletedTaskIds);
       }
       await broadcastChangesToUI(applyResult);
 
-      const manifestKey = Engine.KEY_PREFIXES.manifest;
       const existingDevices = decompressedRecords[manifestKey]?.devices;
       const built = await Storage.buildSyncEntries({
         nowMs,
-        existingDevices
+        existingDevices,
+        accountId: currentAccountId || normalizedStoredId
       });
 
       const preparedEntries = [];
@@ -531,7 +572,7 @@ const AuroraChromeTaskSync = (() => {
     const rawMode = typeof payload === "string"
       ? payload
       : (payload?.mode ?? (payload?.enabled === true ? "chrome_sync" : "off"));
-    const nextMode = rawMode === "chrome_sync" ? "chrome_sync" : "off";
+    const nextMode = (rawMode === "chrome_sync" || rawMode === "google_drive") ? rawMode : "off";
 
     await Storage.putBatch("preferences", [
       { key: Storage.SYNC_MODE_PREF, value: nextMode },
@@ -540,10 +581,43 @@ const AuroraChromeTaskSync = (() => {
     Storage.broadcastDataChanged("preferences");
 
     if (nextMode === "chrome_sync") {
+      if (typeof globalThis.AuroraDriveSync?.clearAlarms === "function") {
+        await globalThis.AuroraDriveSync.clearAlarms();
+      }
       return enqueue(() => start(true));
     }
     await clearSyncAlarms();
+    if (nextMode === "google_drive" && typeof globalThis.AuroraDriveSync?.syncNow === "function") {
+      return globalThis.AuroraDriveSync.syncNow();
+    }
     return report({ enabled: false, mode: "off" });
+  }
+
+  async function resolveAccountMismatch(resolution = "merge") {
+    return enqueue(async () => {
+      const currentAccountId = await getProfileAccountId();
+      await Storage.savePreference(Storage.SYNC_ACCOUNT_ID_PREF, currentAccountId);
+
+      if (resolution === "keep_local") {
+        await wipeCloud();
+        return syncNow({ ignoreAccountMismatch: true });
+      }
+
+      if (resolution === "replace_local") {
+        const db = await Storage.openDB();
+        await new Promise((resolve, reject) => {
+          const stores = ["tasks", "goals", "habits", "routines", "journal", "syncState"];
+          const tx = db.transaction(stores, "readwrite");
+          stores.forEach((name) => tx.objectStore(name).clear());
+          tx.oncomplete = () => resolve();
+          tx.onerror = (e) => reject(e.target.error || tx.error);
+        });
+        Storage.broadcastSync("DATA_CHANGED", { store: "all" });
+        return syncNow({ ignoreAccountMismatch: true });
+      }
+
+      return syncNow({ ignoreAccountMismatch: true });
+    });
   }
 
   function clearRuntimeState() {
@@ -608,6 +682,7 @@ const AuroraChromeTaskSync = (() => {
     request: (opts = {}) => (opts?.immediate ? enqueue(() => syncNow()) : scheduleDebouncedSync()),
     syncNow: () => enqueue(() => syncNow()),
     setMode,
+    resolveAccountMismatch,
     clearRuntimeState,
     wipeCloud,
     async getStatus() {

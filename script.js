@@ -9703,8 +9703,37 @@ document.addEventListener("DOMContentLoaded", async function () {
             </div>
           </div>
           <div class="setting_row">
-            <label class="setting_label" for="settings_chrome_task_sync">Sync recent tasks with Chrome</label>
-            <input type="checkbox" id="settings_chrome_task_sync" aria-describedby="chrome_task_sync_hint chrome_task_sync_status" disabled>
+            <span class="setting_label">Cloud Sync Mode</span>
+            <div class="theme_toggle_pills" id="settings_sync_mode_toggle" role="group" aria-label="Cloud Sync Mode">
+              <button type="button" class="pill_btn" data-sync-mode="off">Off</button>
+              <button type="button" class="pill_btn" data-sync-mode="chrome_sync">Chrome Sync</button>
+              <button type="button" class="pill_btn" data-sync-mode="google_drive">Google Drive</button>
+            </div>
+          </div>
+          <div class="setting_row" id="settings_drive_auth_row" hidden>
+            <span class="setting_label" id="drive_account_label">Google Drive Account</span>
+            <div class="backup_actions_row">
+              <button type="button" class="setting_primary_btn" id="btn_drive_sign_in">Sign in with Google</button>
+              <button type="button" class="setting_secondary_btn" id="btn_drive_sign_out" hidden>Sign out</button>
+            </div>
+          </div>
+          <div id="settings_drive_client_box" hidden>
+            <div class="setting_row">
+              <label class="setting_label" for="drive_client_id_input">OAuth Client ID</label>
+              <div class="backup_actions_row">
+                <input type="text" id="drive_client_id_input" class="settings_dropdown" placeholder="xxxx.apps.googleusercontent.com">
+                <button type="button" class="setting_secondary_btn" id="btn_save_drive_client_id">Save</button>
+              </div>
+            </div>
+            <p class="field_hint" id="drive_redirect_uri_hint"></p>
+          </div>
+          <div class="setting_row" id="settings_sync_mismatch_row" hidden>
+            <span class="setting_label">Account Mismatch</span>
+            <div class="backup_actions_row">
+              <button type="button" class="setting_primary_btn" data-mismatch-action="merge">Merge Local &amp; Cloud</button>
+              <button type="button" class="setting_secondary_btn" data-mismatch-action="keep_local">Keep Local</button>
+              <button type="button" class="setting_secondary_btn" data-mismatch-action="replace_local">Replace Local</button>
+            </div>
           </div>
           <div class="setting_row" id="settings_sync_window_row">
             <label class="setting_label" for="settings_sync_completed_window">Completed history window</label>
@@ -9715,7 +9744,7 @@ document.addEventListener("DOMContentLoaded", async function () {
               <option value="90" ${Number(this.store.syncCompletedWindowDays) === 90 ? "selected" : ""}>Last 90 days</option>
             </select>
           </div>
-          <p class="sync_privacy_notice" id="chrome_task_sync_hint">Sync runs automatically when changes occur while Chrome Sync is enabled. Chrome limits sync storage to ~100 KB, prioritizing active tasks and completed tasks within your selected window. Keep sensitive information out of synced tasks.</p>
+          <p class="sync_privacy_notice" id="chrome_task_sync_hint">Chrome Sync shares data across profiles on the same Google Account (~100 KB limit). Google Drive syncs across any Google Accounts via your private appDataFolder.</p>
           <p class="field_hint" id="chrome_task_sync_status" role="status"></p>
           <button type="button" class="setting_secondary_btn" id="btn_chrome_task_sync_now" hidden>Sync now</button>
           <div class="setting_row">
@@ -9933,23 +9962,67 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     _updateSyncStatusUI(result) {
-      const toggle = document.getElementById("settings_chrome_task_sync");
+      const modeToggle = document.getElementById("settings_sync_mode_toggle");
       const status = document.getElementById("chrome_task_sync_status");
       const syncNow = document.getElementById("btn_chrome_task_sync_now");
       const winSelect = document.getElementById("settings_sync_completed_window");
-      if (!toggle || !status) return;
+      const driveAuthRow = document.getElementById("settings_drive_auth_row");
+      const driveClientBox = document.getElementById("settings_drive_client_box");
+      const driveAccountLabel = document.getElementById("drive_account_label");
+      const driveSignInBtn = document.getElementById("btn_drive_sign_in");
+      const driveSignOutBtn = document.getElementById("btn_drive_sign_out");
+      const driveClientInput = document.getElementById("drive_client_id_input");
+      const driveRedirectHint = document.getElementById("drive_redirect_uri_hint");
+      const mismatchRow = document.getElementById("settings_sync_mismatch_row");
+      if (!modeToggle || !status) return;
 
-      const enabled = result?.mode === "chrome_sync" || (result?.enabled === true && result?.mode !== "off") || this.store.syncMode === "chrome_sync";
-      toggle.checked = enabled;
-      if (syncNow) syncNow.hidden = !enabled;
+      const mode = result?.mode === "google_drive" || result?.mode === "chrome_sync" || result?.mode === "off"
+        ? result.mode
+        : (this.store.syncMode || "off");
+      const enabled = mode !== "off";
+
+      modeToggle.querySelectorAll("button[data-sync-mode]").forEach((btn) => {
+        const isActive = btn.getAttribute("data-sync-mode") === mode;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      });
+
+      if (syncNow) syncNow.hidden = !enabled || (mode === "google_drive" && result?.needsAuth);
       if (winSelect) winSelect.disabled = !enabled;
+      if (driveAuthRow) driveAuthRow.hidden = mode !== "google_drive";
+      if (driveClientBox) driveClientBox.hidden = mode !== "google_drive" || Boolean(result?.clientIdConfigured && !result?.customClientId);
+      if (mismatchRow) mismatchRow.hidden = !(mode === "chrome_sync" && result?.accountMismatch);
+
+      if (mode === "google_drive") {
+        if (driveAccountLabel) {
+          driveAccountLabel.textContent = result?.email ? `Google Drive (${result.email})` : "Google Drive Account";
+        }
+        if (driveSignInBtn) {
+          driveSignInBtn.textContent = result?.email ? "Switch account" : "Sign in with Google";
+        }
+        if (driveSignOutBtn) {
+          driveSignOutBtn.hidden = !result?.email;
+        }
+        if (driveClientInput && typeof result?.customClientId === "string" && document.activeElement !== driveClientInput) {
+          driveClientInput.value = result.customClientId;
+        }
+        if (driveRedirectHint && result?.redirectUri) {
+          driveRedirectHint.textContent = `OAuth Redirect URI: ${result.redirectUri}`;
+        }
+      }
 
       if (!enabled) {
-        status.textContent = "Off on this device. Your data remains local unless you turn on Chrome Sync.";
+        status.textContent = "Off on this device. Your data remains local unless you turn on Chrome Sync or Google Drive.";
+      } else if (result?.accountMismatch) {
+        status.textContent = result.errorMessage || "Google account mismatch detected. Choose how to resolve below.";
+      } else if (mode === "google_drive" && result?.needsAuth) {
+        status.textContent = result?.clientIdConfigured === false
+          ? "Enter your Google OAuth Client ID above, then sign in to Google Drive."
+          : "Sign in to Google Drive to sync across profiles.";
       } else if (result?.quotaExceeded || result?.errorCode === "QUOTA_BYTES") {
         status.textContent = "Chrome Sync quota limit reached. Active tasks are prioritized; reduce the completed history window or archive older tasks.";
       } else if (result?.failed) {
-        status.textContent = result?.errorMessage || "Chrome could not accept this sync attempt. Your tasks are saved locally and Aurora will retry.";
+        status.textContent = result?.errorMessage || "Sync attempt failed. Your tasks are saved locally and Aurora will retry.";
       } else if (result?.clockSkewDetected) {
         status.textContent = "System clock difference detected between devices. Recent local edits are preserved safely.";
       } else if (result?.skipped) {
@@ -9957,33 +10030,39 @@ document.addEventListener("DOMContentLoaded", async function () {
       } else if (Number.isFinite(result?.bytes)) {
         const used = (result.bytes / 1024).toFixed(1);
         const when = result.lastSyncAt ? ` · Last synced ${new Date(result.lastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
-        status.textContent = `${used} KB used in Chrome Sync storage${when}.`;
+        const target = mode === "google_drive" ? "Google Drive" : "Chrome Sync";
+        status.textContent = `${used} KB used in ${target}${when}.`;
       } else {
-        status.textContent = "Chrome Profile Sync is active.";
+        status.textContent = mode === "google_drive" ? "Google Drive Sync is active." : "Chrome Profile Sync is active.";
       }
     }
 
     bindChromeTaskSyncSettings(panel) {
-      const toggle = panel.querySelector("#settings_chrome_task_sync");
+      const modeToggle = panel.querySelector("#settings_sync_mode_toggle");
       const status = panel.querySelector("#chrome_task_sync_status");
       const syncNow = panel.querySelector("#btn_chrome_task_sync_now");
       const winSelect = panel.querySelector("#settings_sync_completed_window");
-      if (!toggle || !status) return;
+      const driveSignInBtn = panel.querySelector("#btn_drive_sign_in");
+      const driveSignOutBtn = panel.querySelector("#btn_drive_sign_out");
+      const driveClientInput = panel.querySelector("#drive_client_id_input");
+      const saveClientBtn = panel.querySelector("#btn_save_drive_client_id");
+      const mismatchRow = panel.querySelector("#settings_sync_mismatch_row");
+      if (!modeToggle || !status) return;
 
-      let enabled = this.store.syncMode === "chrome_sync";
+      let currentMode = this.store.syncMode === "google_drive" || this.store.syncMode === "chrome_sync"
+        ? this.store.syncMode
+        : "off";
       let revision = 0;
 
       const showStatus = (result) => {
-        if (!toggle.isConnected) return;
+        if (!modeToggle.isConnected) return;
         this.syncStatusCache = result || this.syncStatusCache;
-        this._updateSyncStatusUI({ mode: enabled ? "chrome_sync" : "off", enabled, ...(result || {}) });
+        this._updateSyncStatusUI({ mode: currentMode, enabled: currentMode !== "off", ...(result || {}) });
       };
 
       const renderPreference = () => {
-        toggle.checked = enabled;
-        toggle.disabled = false;
-        if (syncNow) syncNow.hidden = !enabled;
-        if (winSelect) winSelect.disabled = !enabled;
+        if (syncNow) syncNow.hidden = currentMode === "off";
+        if (winSelect) winSelect.disabled = currentMode === "off";
         showStatus(this.syncStatusCache);
       };
 
@@ -9994,38 +10073,62 @@ document.addEventListener("DOMContentLoaded", async function () {
         return result;
       };
 
-      toggle.addEventListener("change", async () => {
-        const nextEnabled = toggle.checked;
-        const nextMode = nextEnabled ? "chrome_sync" : "off";
+      modeToggle.addEventListener("click", async (e) => {
+        const btn = e.target.closest("button[data-sync-mode]");
+        if (!btn) return;
+        const nextMode = btn.getAttribute("data-sync-mode");
+        if (!nextMode || nextMode === currentMode) return;
         ++revision;
-        toggle.disabled = true;
         try {
           this.store.syncMode = nextMode;
           await Storage.savePreference(Storage.SYNC_MODE_PREF, nextMode);
-          await Storage.savePreference(Storage.TASK_SYNC_PREF, nextEnabled);
-          enabled = nextEnabled;
-          const res = await request("SYNC_SET_MODE", { mode: nextMode });
-          if (!res) {
-            await request("CHROME_TASK_SYNC_REQUEST");
-          }
+          await Storage.savePreference(Storage.TASK_SYNC_PREF, nextMode === "chrome_sync");
+          currentMode = nextMode;
           renderPreference();
+          await request("SYNC_SET_MODE", { mode: nextMode });
+          await request("SYNC_GET_STATUS");
         } catch (_) {
           renderPreference();
-          status.textContent = "Could not save your Chrome Sync setting. Try again.";
+          status.textContent = "Could not save your sync setting. Try again.";
         }
+      });
+
+      driveSignInBtn?.addEventListener("click", async () => {
+        status.textContent = "Opening Google sign-in…";
+        await request("DRIVE_SIGN_IN", { method: "pkce" });
+        await request("SYNC_GET_STATUS");
+      });
+
+      driveSignOutBtn?.addEventListener("click", async () => {
+        status.textContent = "Signing out of Google Drive…";
+        await request("DRIVE_SIGN_OUT");
+      });
+
+      saveClientBtn?.addEventListener("click", async () => {
+        const clientId = driveClientInput?.value?.trim() || "";
+        await request("DRIVE_SET_CLIENT_ID", { clientId });
+        status.textContent = clientId ? "OAuth Client ID saved. Click Sign in with Google." : "Custom OAuth Client ID cleared.";
+      });
+
+      mismatchRow?.addEventListener("click", async (e) => {
+        const btn = e.target.closest("button[data-mismatch-action]");
+        if (!btn) return;
+        const resolution = btn.getAttribute("data-mismatch-action");
+        status.textContent = "Resolving account mismatch…";
+        await request("SYNC_RESOLVE_MISMATCH", { resolution });
       });
 
       winSelect?.addEventListener("change", async () => {
         const days = parseInt(winSelect.value, 10);
         await this.store.setSyncCompletedWindowDays(days);
-        if (enabled) {
-          status.textContent = "Updating Chrome Sync window…";
+        if (currentMode !== "off") {
+          status.textContent = "Updating sync window…";
           await request("SYNC_NOW");
         }
       });
 
       syncNow?.addEventListener("click", () => {
-        status.textContent = "Syncing with Chrome…";
+        status.textContent = currentMode === "google_drive" ? "Syncing with Google Drive…" : "Syncing with Chrome…";
         void request("SYNC_NOW");
       });
 
@@ -10033,16 +10136,16 @@ document.addEventListener("DOMContentLoaded", async function () {
         Storage.getPreference(Storage.SYNC_MODE_PREF),
         Storage.getPreference(Storage.TASK_SYNC_PREF)
       ]).then(([modePref, legacyPref]) => {
-        if (modePref === "chrome_sync" || modePref === "off") {
-          enabled = modePref === "chrome_sync";
+        if (modePref === "google_drive" || modePref === "chrome_sync" || modePref === "off") {
+          currentMode = modePref;
         } else {
-          enabled = legacyPref === true;
+          currentMode = legacyPref === true ? "chrome_sync" : "off";
         }
-        this.store.syncMode = enabled ? "chrome_sync" : "off";
+        this.store.syncMode = currentMode;
         renderPreference();
-        if (enabled) void request("SYNC_GET_STATUS");
+        if (currentMode !== "off") void request("SYNC_GET_STATUS");
       }).catch(() => {
-        status.textContent = "Could not load your Chrome Sync setting. Reopen Settings to try again.";
+        status.textContent = "Could not load your sync setting. Reopen Settings to try again.";
       });
     }
 

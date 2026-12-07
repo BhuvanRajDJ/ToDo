@@ -11,6 +11,7 @@ PERMISSION_USAGE_PATTERNS = {
     "notifications": [r"chrome\.notifications\b"],
     "contextMenus": [r"chrome\.contextMenus\b"],
     "offscreen": [r"chrome\.offscreen\b"],
+    "identity": [r"chrome\.identity\b"],
 }
 
 INLINE_HTML_HANDLER_IN_JS_RE = re.compile(
