@@ -3334,20 +3334,89 @@ document.addEventListener("DOMContentLoaded", async function () {
         return;
       }
 
-      if (this.alarmSound === "steady_ascent") {
-        try {
-          if (!this.alarmAudio) {
-            this.alarmAudio = new Audio("A_Steady_Ascent.mp3");
-            this.alarmAudio.loop = true;
+      if (this.alarmSound === "custom") {
+        void this.getCustomAlarmData().then((customData) => {
+          if (customData?.src) {
+            try {
+              this.alarmAudio = new Audio(customData.src);
+              this.alarmAudio.loop = true;
+              this.alarmAudio.currentTime = 0;
+              this.alarmAudio.play().catch(() => this.playDefaultBeeps());
+              return;
+            } catch (_) {}
           }
-          this.alarmAudio.currentTime = 0;
-          this.alarmAudio.play().catch(() => this.playDefaultBeeps());
-        } catch (_) {
           this.playDefaultBeeps();
-        }
+        });
+      } else if (this.alarmSound === "soft_chime") {
+        this.playSoftChimeAlarm();
       } else {
         this.playDefaultBeeps();
       }
+    }
+
+    async getCustomAlarmData() {
+      try {
+        if (typeof chrome !== "undefined" && chrome.storage?.local) {
+          const res = await chrome.storage.local.get("aurora_custom_alarm_data");
+          return res?.aurora_custom_alarm_data || null;
+        }
+        const raw = localStorage.getItem("aurora_custom_alarm_data");
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async saveCustomAlarmData(data) {
+      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        if (data) {
+          await chrome.storage.local.set({ aurora_custom_alarm_data: data });
+        } else {
+          await chrome.storage.local.remove("aurora_custom_alarm_data");
+        }
+        return;
+      }
+      if (data) {
+        localStorage.setItem("aurora_custom_alarm_data", JSON.stringify(data));
+      } else {
+        localStorage.removeItem("aurora_custom_alarm_data");
+      }
+    }
+
+    async playSoftChimeAlarm() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        if (this.audioCtx) {
+          try { await this.audioCtx.close(); } catch (_) {}
+          this.audioCtx = null;
+        }
+        const ctx = new AudioCtx();
+        this.audioCtx = ctx;
+        if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+          await ctx.resume().catch(() => {});
+        }
+        const playChord = () => {
+          if (!this.audioCtx) return;
+          const t0 = ctx.currentTime;
+          [523.25, 659.25, 783.99].forEach((freq, idx) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            const start = t0 + idx * 0.16;
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(freq, start);
+            gain.gain.setValueAtTime(0.001, start);
+            gain.gain.exponentialRampToValueAtTime(0.18, start + 0.03);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.45);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(start);
+            osc.stop(start + 0.47);
+          });
+        };
+        playChord();
+        this.beepIntervalId = setInterval(playChord, 2400);
+      } catch (_) {}
     }
 
     async playDefaultBeeps() {
@@ -9699,8 +9768,27 @@ document.addEventListener("DOMContentLoaded", async function () {
             <span class="setting_label">Timer Alarm</span>
             <div class="theme_toggle_pills" id="settings_alarm_sound_toggle">
               <button type="button" class="pill_btn ${this.store.alarmSound === "default_beeps" ? "active" : ""}" data-sound="default_beeps">Beeps</button>
-              <button type="button" class="pill_btn ${this.store.alarmSound === "steady_ascent" ? "active" : ""}" data-sound="steady_ascent">Steady Ascent</button>
+              <button type="button" class="pill_btn ${this.store.alarmSound === "soft_chime" ? "active" : ""}" data-sound="soft_chime">Soft Chime</button>
+              <button type="button" class="pill_btn ${this.store.alarmSound === "custom" ? "active" : ""}" data-sound="custom">Custom</button>
             </div>
+          </div>
+          <div id="settings_custom_alarm_box" ${this.store.alarmSound === "custom" ? "" : "hidden"}>
+            <div class="setting_row">
+              <span class="setting_label">Local Audio File</span>
+              <div class="backup_actions_row">
+                <button type="button" class="setting_secondary_btn" id="btn_choose_alarm_file">Choose audio file</button>
+                <input type="file" id="custom_alarm_file_input" accept="audio/*" hidden>
+              </div>
+            </div>
+            <div class="setting_row">
+              <label class="setting_label" for="custom_alarm_url_input">Online Audio URL</label>
+              <div class="backup_actions_row">
+                <input type="url" id="custom_alarm_url_input" class="settings_dropdown" placeholder="https://example.com/alarm.mp3">
+                <button type="button" class="setting_secondary_btn" id="btn_save_alarm_url">Use URL</button>
+              </div>
+            </div>
+            <p class="field_hint">Paste a direct audio file link (.mp3, .wav, .ogg, .m4a). YouTube, Spotify, and web page links are not supported.</p>
+            <p class="field_hint" id="custom_alarm_status" role="status"></p>
           </div>
           <div class="setting_row">
             <span class="setting_label">Cloud Sync Mode</span>
@@ -9855,6 +9943,111 @@ document.addEventListener("DOMContentLoaded", async function () {
         this.store.setAlarmSound(sound);
         this.previewAlarmSound(sound);
         this.renderSettingsUI();
+      });
+
+      const customAlarmStatus = panel.querySelector("#custom_alarm_status");
+      const customAlarmUrlInput = panel.querySelector("#custom_alarm_url_input");
+      const customAlarmFileInput = panel.querySelector("#custom_alarm_file_input");
+      if (customAlarmStatus) {
+        void this.store.getCustomAlarmData().then((data) => {
+          if (!customAlarmStatus.isConnected) return;
+          if (data?.name) {
+            customAlarmStatus.textContent = `Active custom sound: ${data.name}`;
+            if (customAlarmUrlInput && /^https?:\/\//i.test(data.src || "")) {
+              customAlarmUrlInput.value = data.src;
+            }
+          } else {
+            customAlarmStatus.textContent = "No custom sound selected. Beeps will play as fallback.";
+          }
+        });
+      }
+
+      panel.querySelector("#btn_choose_alarm_file")?.addEventListener("click", () => {
+        customAlarmFileInput?.click();
+      });
+
+      customAlarmFileInput?.addEventListener("change", () => {
+        const file = customAlarmFileInput.files?.[0];
+        if (!file) return;
+        if (file.size > 5 * 1024 * 1024) {
+          if (customAlarmStatus) customAlarmStatus.textContent = "Audio file must be 5 MB or smaller.";
+          customAlarmFileInput.value = "";
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const src = typeof reader.result === "string" ? reader.result : "";
+          if (!src) return;
+          await this.store.saveCustomAlarmData({ name: file.name, src });
+          this.store.setAlarmSound("custom");
+          this.previewAlarmSound("custom");
+          if (customAlarmStatus) customAlarmStatus.textContent = `Active custom sound: ${file.name}`;
+          customAlarmFileInput.value = "";
+        };
+        reader.readAsDataURL(file);
+      });
+
+      const saveAlarmUrlBtn = panel.querySelector("#btn_save_alarm_url");
+      saveAlarmUrlBtn?.addEventListener("click", async () => {
+        const url = customAlarmUrlInput?.value?.trim() || "";
+        let parsedUrl;
+        try {
+          parsedUrl = new URL(url);
+        } catch (_) {
+          parsedUrl = null;
+        }
+        if (!parsedUrl || (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:")) {
+          if (customAlarmStatus) customAlarmStatus.textContent = "Enter a valid http:// or https:// direct audio URL.";
+          return;
+        }
+
+        const host = parsedUrl.hostname.toLowerCase();
+        const unsupportedHosts = [
+          "youtube.com", "youtu.be", "music.youtube.com",
+          "spotify.com", "open.spotify.com",
+          "music.apple.com", "soundcloud.com", "tidal.com"
+        ];
+        if (unsupportedHosts.some((d) => host === d || host.endsWith(`.${d}`))) {
+          if (customAlarmStatus) {
+            customAlarmStatus.textContent = "YouTube, Spotify, and streaming web pages cannot play as alarms. Use a direct .mp3, .wav, .ogg, or .m4a link, or choose a local file.";
+          }
+          return;
+        }
+
+        saveAlarmUrlBtn.disabled = true;
+        if (customAlarmStatus) customAlarmStatus.textContent = "Testing audio link…";
+
+        const probeResult = await new Promise((resolve) => {
+          const probe = new Audio();
+          probe.preload = "auto";
+          let settled = false;
+          const finish = (ok) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            probe.removeAttribute("src");
+            try { probe.load(); } catch (_) {}
+            resolve(ok);
+          };
+          const timer = setTimeout(() => finish(false), 8000);
+          probe.addEventListener("canplay", () => finish(true), { once: true });
+          probe.addEventListener("loadedmetadata", () => finish(true), { once: true });
+          probe.addEventListener("error", () => finish(false), { once: true });
+          probe.src = url;
+        });
+
+        saveAlarmUrlBtn.disabled = false;
+        if (!probeResult) {
+          if (customAlarmStatus) {
+            customAlarmStatus.textContent = "Could not play this URL. Make sure it points directly to an audio file (.mp3, .wav, .ogg) and allows browser playback, or choose a local file.";
+          }
+          return;
+        }
+
+        await this.store.saveCustomAlarmData({ name: url, src: url });
+        this.store.setAlarmSound("custom");
+        this.previewAlarmSound("custom");
+        if (customAlarmStatus) customAlarmStatus.textContent = `Verified and active: ${url}`;
       });
 
       document.getElementById("btn_retake_personality_quiz")?.addEventListener("click", () => this.openPersonalityQuiz());
@@ -10154,13 +10347,29 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (this.previewCtx) { try { this.previewCtx.close(); } catch (_) {} this.previewCtx = null; }
       if (this.previewTimeout) { clearTimeout(this.previewTimeout); this.previewTimeout = null; }
 
-      if (sound === "steady_ascent") {
-        try {
-          this.previewAudio = new Audio("A_Steady_Ascent.mp3");
-          this.previewAudio.play().catch(() => {});
-          this.previewTimeout = setTimeout(() => { if (this.previewAudio) this.previewAudio.pause(); }, 2200);
-        } catch (_) {}
-      } else {
+      if (sound === "custom") {
+        void this.store.getCustomAlarmData().then((data) => {
+          if (!data?.src) {
+            this.previewAlarmSound("default_beeps");
+            return;
+          }
+          try {
+            this.previewAudio = new Audio(data.src);
+            this.previewAudio.play().catch(() => this.previewAlarmSound("default_beeps"));
+            this.previewTimeout = setTimeout(() => {
+              if (this.previewAudio) {
+                try { this.previewAudio.pause(); } catch (_) {}
+                this.previewAudio = null;
+              }
+            }, 2200);
+          } catch (_) {
+            this.previewAlarmSound("default_beeps");
+          }
+        });
+        return;
+      }
+
+      if (sound === "soft_chime") {
         try {
           const AudioCtx = window.AudioContext || window.webkitAudioContext;
           if (!AudioCtx) return;
@@ -10170,27 +10379,59 @@ document.addEventListener("DOMContentLoaded", async function () {
             void ctx.resume().catch(() => {});
           }
           const t0 = ctx.currentTime;
-          [0, 0.28].forEach((offset) => {
+          [523.25, 659.25, 783.99].forEach((freq, idx) => {
             const osc = ctx.createOscillator();
             const gain = ctx.createGain();
+            const start = t0 + idx * 0.16;
             osc.type = "sine";
-            osc.frequency.setValueAtTime(880, t0 + offset);
-            gain.gain.setValueAtTime(0.001, t0 + offset);
-            gain.gain.exponentialRampToValueAtTime(0.2, t0 + offset + 0.02);
-            gain.gain.exponentialRampToValueAtTime(0.001, t0 + offset + 0.18);
+            osc.frequency.setValueAtTime(freq, start);
+            gain.gain.setValueAtTime(0.001, start);
+            gain.gain.exponentialRampToValueAtTime(0.18, start + 0.03);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.45);
             osc.connect(gain);
             gain.connect(ctx.destination);
-            osc.start(t0 + offset);
-            osc.stop(t0 + offset + 0.2);
+            osc.start(start);
+            osc.stop(start + 0.47);
           });
           this.previewTimeout = setTimeout(() => {
             if (this.previewCtx === ctx) {
               try { ctx.close(); } catch (_) {}
               this.previewCtx = null;
             }
-          }, 800);
+          }, 1200);
         } catch (_) {}
+        return;
       }
+
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        this.previewCtx = ctx;
+        if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+          void ctx.resume().catch(() => {});
+        }
+        const t0 = ctx.currentTime;
+        [0, 0.28].forEach((offset) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(880, t0 + offset);
+          gain.gain.setValueAtTime(0.001, t0 + offset);
+          gain.gain.exponentialRampToValueAtTime(0.2, t0 + offset + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, t0 + offset + 0.18);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(t0 + offset);
+          osc.stop(t0 + offset + 0.2);
+        });
+        this.previewTimeout = setTimeout(() => {
+          if (this.previewCtx === ctx) {
+            try { ctx.close(); } catch (_) {}
+            this.previewCtx = null;
+          }
+        }, 800);
+      } catch (_) {}
     }
 
     // -----------------------------------------------------------------------

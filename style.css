@@ -533,12 +533,12 @@
     min-inline-size: 0;
   }
 
-  .logo_orb {
-    inline-size: 0.75rem;
-    block-size: 0.75rem;
-    border-radius: 50%;
-    background: var(--phase-rail);
+  .logo_icon {
+    inline-size: 1.375rem;
+    block-size: 1.375rem;
+    border-radius: var(--radius-xs, 5px);
     flex-shrink: 0;
+    object-fit: contain;
   }
 
   .brand_wordmark {

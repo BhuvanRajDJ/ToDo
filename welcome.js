@@ -18,7 +18,7 @@
   const VALID_THEMES = new Set(["system", "light", "dark"]);
   const VALID_ACCENTS = new Set(["aurora", "pine", "terracotta", "solar"]);
   const VALID_STYLES = new Set(["atelier", "neo-brutalism"]);
-  const VALID_SOUNDS = new Set(["default_beeps", "steady_ascent"]);
+  const VALID_SOUNDS = new Set(["default_beeps", "soft_chime"]);
 
   const state = {
     step: 1,
@@ -218,22 +218,6 @@
 
   async function previewAlarmSound(sound) {
     stopPreviewAudio();
-    if (sound === "steady_ascent") {
-      try {
-        previewAudio = new Audio("A_Steady_Ascent.mp3");
-        previewAudio.play().catch(() => {});
-        previewTimeout = setTimeout(() => {
-          if (previewAudio) {
-            try {
-              previewAudio.pause();
-            } catch (_) {}
-            previewAudio = null;
-          }
-        }, 2200);
-      } catch (_) {}
-      return;
-    }
-
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
@@ -241,6 +225,31 @@
       previewCtx = ctx;
       if (ctx.state === "suspended") {
         await ctx.resume().catch(() => {});
+      }
+
+      const t0 = ctx.currentTime;
+      if (sound === "soft_chime") {
+        [523.25, 659.25, 783.99].forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          const start = t0 + idx * 0.16;
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freq, start);
+          gain.gain.setValueAtTime(0.001, start);
+          gain.gain.exponentialRampToValueAtTime(0.18, start + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.001, start + 0.45);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(start);
+          osc.stop(start + 0.47);
+        });
+        previewTimeout = setTimeout(() => {
+          if (previewCtx === ctx) {
+            try { ctx.close(); } catch (_) {}
+            previewCtx = null;
+          }
+        }, 1200);
+        return;
       }
 
       const playBeep = (offsetSec) => {
@@ -326,7 +335,7 @@
     const summaryAlerts = document.getElementById("welcome_summary_alerts");
     if (summaryAlerts) {
       const notifLabel = state.notificationsEnabled ? "Notifications on" : "Notifications off";
-      const soundLabel = state.alarmSound === "steady_ascent" ? "Steady Ascent alarm" : "Beeps alarm";
+      const soundLabel = state.alarmSound === "soft_chime" ? "Soft Chime alarm" : "Beeps alarm";
       summaryAlerts.textContent = `${notifLabel} · ${soundLabel}`;
     }
 

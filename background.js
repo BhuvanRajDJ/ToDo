@@ -1084,6 +1084,7 @@ async function wipeExtensionState({ wipeCloud = false } = {}) {
     TIMER_PREFS_KEY,
     NOTIFICATIONS_ENABLED_KEY,
     ALARM_SOUND_KEY,
+    "aurora_custom_alarm_data",
     TASK_ALARM_META_KEY,
     PENDING_NAV_VIEW_KEY,
     "aurora_overdue_notified_date",

@@ -117,27 +117,75 @@
     }
   }
 
+  async function playSoftChime(token) {
+    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    if (audioCtx) {
+      try { await audioCtx.close(); } catch (_) {}
+      audioCtx = null;
+    }
+
+    const ctx = new AudioCtx();
+    audioCtx = ctx;
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      await ctx.resume().catch(() => {});
+    }
+
+    const playChord = () => {
+      if (token !== playbackToken || !audioCtx) return;
+      const t0 = ctx.currentTime;
+      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = t0 + idx * 0.16;
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.18, start + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.45);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.47);
+      });
+    };
+
+    playChord();
+    beepIntervalId = setInterval(() => {
+      if (token !== playbackToken) return;
+      playChord();
+    }, 2400);
+  }
+
   async function playAlarm(alarmSound) {
     stopAlarm({ notify: false });
     const token = playbackToken;
     scheduleSafetyAutoStop(token);
 
-    if (alarmSound === "steady_ascent") {
+    if (alarmSound === "custom") {
       try {
-        if (!alarmAudio) {
-          alarmAudio = new Audio("A_Steady_Ascent.mp3");
+        const res = await chrome.storage.local.get("aurora_custom_alarm_data");
+        const customSrc = res?.aurora_custom_alarm_data?.src;
+        if (typeof customSrc === "string" && customSrc) {
+          alarmAudio = new Audio(customSrc);
           alarmAudio.loop = true;
-        }
-        alarmAudio.currentTime = 0;
-        await alarmAudio.play();
-        if (token !== playbackToken) {
-          alarmAudio.pause();
           alarmAudio.currentTime = 0;
+          await alarmAudio.play();
+          if (token !== playbackToken) {
+            alarmAudio.pause();
+            alarmAudio.currentTime = 0;
+          }
+          return;
         }
-        return;
       } catch (_) {
         if (token !== playbackToken) return;
       }
+    }
+
+    if (alarmSound === "soft_chime") {
+      await playSoftChime(token);
+      return;
     }
 
     await playDefaultBeeps(token);
